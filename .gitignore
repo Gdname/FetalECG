@@ -1,0 +1,36 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+*.lib
+*.dll
+
+# Raw PhysioNet WFDB downloads (~60 MB; reproduce via scripts/download_fecgsyndb.py)
+data/raw/
+
+# Personal study notes & LaTeX intermediates
+notes/
+
+# Temporary slide/report assets
+results/ppt_assets*/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# IDEs & OS files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db

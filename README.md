@@ -1,0 +1,171 @@
+# FetalECG
+
+<p align="center">
+  <b>English</b> | <a href="README_zh.md">简体中文</a>
+</p>
+
+Standalone **C++17** implementation and quantitative benchmark of **Single-Reference and Dual-Reference Adaptive Noise Cancellation (ANC)** using **LMS** and **RLS** algorithms for non-invasive fetal ECG (NI-fECG) extraction, evaluated on PhysioNet **FECGSYNDB v1.0.0**.
+
+---
+
+## Implemented Features
+
+This repository focuses on **single-reference (1-Ref)** and **dual-reference (2-Ref)** adaptive maternal ECG cancellation:
+
+- **Algorithms**: Pure C++17 (`double`, zero third-party C++ dependencies) implementations of **LMS** ($O(L)$) and **RLS** ($O(L^2)$) with unified multi-reference input matrix concatenation $\mathbf{U}(n) \in \mathbb{R}^{(K \cdot M) \times 1}$ ($K \in \{1, 2\}$).
+- **Reference Configurations**:
+  - **Single-Reference (1-Ref)**: Maternal thoracic reference `Ch 34`.
+  - **Dual-Reference (2-Ref)**: Complementary maternal thoracic references `Ch 34` + `Ch 33` (cross-correlation $r = 0.44$, capturing orthogonal 3D VCG projections).
+- **Dataset**: Selected baseline singleton records from PhysioNet `FECGSYNDB v1.0.0` (`sub01_snr{00,06,12}dB_l1_c0`, 250 Hz, 60 s = 15,000 samples per segment, abdominal channels `Ch 20` and `Ch 21`).
+- **Built-in Experiments (`Exp 0` – `Exp 4B`)**:
+  - `Exp 0`: Synthetic ground-truth validation (verifies 1-Ref & 2-Ref LMS/RLS convergence).
+  - `Exp 1 / 2`: Parameter sweeps over LMS step size $\mu$, RLS forgetting factor $\lambda$, and covariance initialization $\delta$.
+  - `Exp 3`: Fair LMS vs. RLS comparison across filter orders $M \in \{8, 16, 32, 64\}$ (SNR, RMSE, Pearson $r$, runtime, memory footprint).
+  - `Exp 4 / 4B`: Single-reference vs. dual-reference comparison (`Ch 20` & `Ch 21`) and cross-noise robustness (`0 dB`, `6 dB`, `12 dB`).
+
+> **Note**: Fetal QRS R-peak detection (`detector/QRSDetector`) is **not yet implemented** (currently a placeholder interface).
+
+---
+
+## Project Structure
+
+```text
+FetalECG/
+├── README.md                              # Project overview & usage guide (English)
+├── README_zh.md                           # Project overview & usage guide (简体中文)
+├── CMakeLists.txt                         # CMake build config (C++17, zero C++ deps)
+├── build.ps1                              # Windows one-click build script (VS2022 + Ninja + MSVC)
+├── main.cpp                               # CLI entry point (--mode data|exp0|exp1-4|all)
+├── data/
+│   ├── DataReader.{h,cpp}                 # CSV signal loader & dataset integrity validator
+│   ├── raw/                               # Downloaded PhysioNet WFDB records (local)
+│   └── processed/                         # Exported 60 s CSV files (Ch 20 / Ch 21, 0/6/12 dB)
+├── filters/
+│   └── Preprocessor.{h,cpp}               # DC removal & signal preprocessing
+├── adaptive/
+│   ├── LMSFilter.{h,cpp}                  # Single- & dual-reference LMS filter
+│   └── RLSFilter.{h,cpp}                  # Single- & dual-reference RLS filter
+├── metrics/
+│   └── Metrics.{h,cpp}                    # SNR_in/out, ΔSNR, RMSE, Pearson r, moving MSE
+├── detector/
+│   └── QRSDetector.{h,cpp}                # Fetal QRS R-peak detector (not yet implemented)
+├── experiments/
+│   └── ExperimentRunner.{h,cpp}           # Automated Exp 0–4B benchmark pipeline
+├── scripts/                               # Python utilities (data & visualization)
+│   ├── download_fecgsyndb.py              # Targeted PhysioNet FECGSYNDB downloader
+│   ├── wfdb_to_csv.py                     # WFDB inspector & CSV exporter
+│   ├── plot_results.py                    # High-DPI (300 DPI) academic figure generator
+│   └── plot_raw_csv_demo.py               # Raw abdominal vs. reference decomposition plot
+└── results/
+    ├── csv/                               # Quantitative experiment CSV outputs
+    ├── figures/                           # High-DPI PNG figures
+    └── logs/                              # Reproducible summary logs (benchmark_summary.txt)
+```
+
+---
+
+## Requirements
+
+- **C++ Build**: CMake ≥ 3.16, Ninja (or Make), and a C++17 compiler (tested with Visual Studio 2022 MSVC v143 on Windows 10/11; also compatible with GCC/Clang).
+- **Python Environment** (recommended Conda env, e.g., `fecenv`, Python 3.10+):
+  ```bash
+  pip install numpy scipy pandas matplotlib wfdb requests
+  ```
+
+---
+
+## Build & Run the C++17 Engine
+
+### 1. Compile
+
+**Windows (PowerShell, using bundled VS2022 CMake + Ninja + MSVC):**
+```powershell
+.\build.ps1            # Release build -> build\fetal_ecg.exe
+.\build.ps1 -Clean     # Clean rebuild
+```
+
+**Generic CMake (Linux / macOS / MinGW):**
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+### 2. Run Experiments
+
+```bash
+# Usage: fetal_ecg [--mode data|exp0|exp1-4|all] [--root <project_root>]
+
+# Run data validation and all experiments (Exp 0–4B, default)
+./build/fetal_ecg --mode all
+
+# Validate processed CSV files only
+./build/fetal_ecg --mode data
+
+# Run Experiment 0 (synthetic ground-truth validation)
+./build/fetal_ecg --mode exp0
+
+# Run Experiments 1–4 & 4B on FECGSYNDB (writes outputs to results/csv/)
+./build/fetal_ecg --mode exp1-4
+```
+
+---
+
+## Python Scripts Usage
+
+All helper scripts are located in `scripts/`. Run them from the repository root inside your Python/Conda environment (e.g., `conda activate fecenv`).
+
+### 1. Download Selected FECGSYNDB Records
+Downloads only the specified baseline singleton records (~19.5 MB each) instead of the full 33.3 GB database:
+```bash
+python scripts/download_fecgsyndb.py \
+  --subject sub01 \
+  --snrs snr00dB snr06dB snr12dB \
+  --rep l1 --case c0
+```
+
+### 2. Inspect WFDB Metadata & Convert to CSV
+Inspect channel statistics (`m_rms`, `f/m` crosstalk ratio, sampling rate) and export 60 s aligned CSV files containing the abdominal mixture, ground-truth sources, and both maternal thoracic references (`Ch 33`, `Ch 34`):
+```bash
+# Inspect record headers and channel quality
+python scripts/wfdb_to_csv.py \
+  --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
+  --inspect
+
+# Export 60 s CSV for abdominal Ch 20 with realistic noisy maternal references
+python scripts/wfdb_to_csv.py \
+  --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
+  --abd-ch 20 --ref-chs 33 34 --include-ref-noise --duration-sec 60 \
+  --out data/processed/sub01_snr06dB_l1_c0_ch20_60s.csv
+```
+
+### 3. Generate Academic Figures from C++ Results
+Reads `results/csv/*.csv` and outputs 300 DPI figures into `results/figures/` (`fig1a` LMS 4-panel waveform, `fig1b` RLS 4-panel waveform, `fig2` convergence curves, `fig3` parameter sensitivity, `fig4` dual-ref & complexity scaling, `fig5` cross-noise robustness):
+```bash
+python scripts/plot_results.py
+```
+
+### 4. Inspect Raw CSV Signal Decomposition
+Reads `data/processed/sub01_snr06dB_l1_c0_ch20_60s.csv` and plots a 6-panel decomposition (`10–14 s`) saved to `results/figures/fig0_raw_csv_decomposition.png`, showing how the abdominal mixture $d(n)$ is composed of `m_abd + f_true + v_abd` alongside the two thoracic references (`Ch 34` and `Ch 33`):
+```bash
+python scripts/plot_raw_csv_demo.py
+```
+
+---
+
+## Key Benchmark Results (Ch 20, `snr06dB`, $M = 16$, Steady-State 5–60 s)
+
+Evaluated with realistic noisy maternal references (`Input SNR_in = -2.74 dB`):
+
+| Configuration | Output SNR | $\Delta$SNR | RMSE | Pearson $r$ | 60 s Runtime | Memory |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1-Ref LMS** | `+3.29 dB` | `+6.02 dB` | `0.1630` | `0.8232` | `1.25 ms` | `256 B` |
+| **2-Ref LMS** | `+7.11 dB` | `+9.84 dB` | `0.1050` | `0.9126` | `2.28 ms` | `512 B` |
+| **1-Ref RLS** | `+3.54 dB` | `+6.28 dB` | `0.1583` | `0.8298` | `4.51 ms` | `2.5 KB` |
+| **2-Ref RLS** | **`+10.92 dB`** | **`+13.66 dB`** | **`0.0677`** | **`0.9608`** | `15.25 ms` | `9.0 KB` |
+
+- **Cross-Noise Robustness (`0 / 6 / 12 dB`, $M = 16$)**: 2-Ref RLS consistently achieves the highest SNR improvement: **`+9.11 / +13.66 / +19.55 dB`** on `Ch 20` and **`+8.94 / +13.85 / +20.05 dB`** on `Ch 21`.
+- **Why 2-Ref RLS Outperforms 2-Ref LMS**: Because `Ch 34` and `Ch 33` differ in signal power by ~4.1×, eigenvalue spread slows 2-Ref LMS convergence, whereas RLS's $32 \times 32$ inverse correlation matrix $\mathbf{P}(n)$ automatically whitens both channels.
+
+| LMS Extraction (1-Ref vs. 2-Ref) | RLS Extraction (1-Ref vs. 2-Ref) |
+| :---: | :---: |
+| ![LMS Waveforms](results/figures/fig1a_waveforms_lms_ch20.png) | ![RLS Waveforms](results/figures/fig1b_waveforms_rls_ch20.png) |

@@ -1,0 +1,171 @@
+# FetalECG
+
+<p align="center">
+  <a href="README.md">English</a> | <b>简体中文</b>
+</p>
+
+基于独立 **C++17** 实现的 **单参考与双参考自适应噪声抵消（ANC）** 非侵入式胎儿心电（NI-fECG）提取工程，围绕经典 **LMS** 与 **RLS** 算法在公开仿真库 PhysioNet **FECGSYNDB v1.0.0** 上开展系统定量性能评测。
+
+---
+
+## 当前实现内容
+
+目前仓库完整实现并评测了 **单参考（1-Ref）** 与 **双参考（2-Ref）** 自适应母体心电抵消方案：
+
+- **核心算法**：纯 C++17 实现（`double` 双精度、零第三方 C++ 依赖）的 **LMS**（$O(L)$）与 **RLS**（$O(L^2)$）滤波器，采用统一的多参考输入参考矩阵拼接 $\mathbf{U}(n) \in \mathbb{R}^{(K \cdot M) \times 1}$（$K \in \{1, 2\}$）。
+- **参考通道配置**：
+  - **单参考（1-Ref）**：使用母体胸部参考通道 `Ch 34`。
+  - **双参考（2-Ref）**：组合使用两路互补的母体胸部参考通道 `Ch 34` + `Ch 33`（两路信号相关系数仅 $r = 0.44$，互补投影母体三维心电向量）。
+- **实验数据**：选取 PhysioNet `FECGSYNDB v1.0.0` 单胎基础场景的三档噪声记录（`sub01_snr{00,06,12}dB_l1_c0`，采样率 250 Hz，每段 60 s = 15,000 个采样点，腹部主通道 `Ch 20` 与 `Ch 21`）。
+- **已实现实验（`Exp 0` – `Exp 4B`）**：
+  - `Exp 0`：人工可控混合信号验证，确认单/双参考 LMS 与 RLS 滤波器正确收敛。
+  - `Exp 1 / 2`：LMS 步长 $\mu$、RLS 遗忘因子 $\lambda$ 与协方差初值 $\delta$ 参数敏感性扫描。
+  - `Exp 3`：在相同阶数 $M \in \{8, 16, 32, 64\}$ 下公平对比 LMS 与 RLS（输出信噪比 SNR、RMSE、相关系数 $r$、60 s 耗时与内存占用）。
+  - `Exp 4 / 4B`：单参考 vs 双参考对比（`Ch 20` 与 `Ch 21`），以及跨噪声等级（`0 dB`、`6 dB`、`12 dB`）鲁棒性对比。
+
+> **说明**：胎儿 QRS 波 R 峰检测模块（`detector/QRSDetector`）**暂未实现**，目前仅保留接口占位。
+
+---
+
+## 项目结构
+
+```text
+FetalECG/
+├── README.md                              # 英文项目说明
+├── README_zh.md                           # 中文项目说明（当前文件）
+├── CMakeLists.txt                         # CMake 构建配置（C++17，零第三方依赖）
+├── build.ps1                              # Windows 一键编译脚本（VS2022 + Ninja + MSVC）
+├── main.cpp                               # 命令行入口（--mode data|exp0|exp1-4|all）
+├── data/
+│   ├── DataReader.{h,cpp}                 # CSV 信号读取与数据完整性校验模块
+│   ├── raw/                               # 下载的 PhysioNet WFDB 原始数据（本地存放）
+│   └── processed/                         # 导出的 60 s 对齐 CSV（Ch 20 / Ch 21, 0/6/12 dB）
+├── filters/
+│   └── Preprocessor.{h,cpp}               # 去直流与信号预处理模块
+├── adaptive/
+│   ├── LMSFilter.{h,cpp}                  # 单参考 / 双参考 LMS 自适应滤波器
+│   └── RLSFilter.{h,cpp}                  # 单参考 / 双参考 RLS 自适应滤波器
+├── metrics/
+│   └── Metrics.{h,cpp}                    # SNR_in/out、ΔSNR、RMSE、相关系数 r、滑动 MSE
+├── detector/
+│   └── QRSDetector.{h,cpp}                # 胎儿 QRS 波 R 峰检测接口（暂未实现）
+├── experiments/
+│   └── ExperimentRunner.{h,cpp}           # Exp 0–4B 自动化基准实验流程
+├── scripts/                               # Python 辅助脚本（数据获取、转换与可视化）
+│   ├── download_fecgsyndb.py              # PhysioNet FECGSYNDB 按需下载脚本
+│   ├── wfdb_to_csv.py                     # WFDB 通道统计检查与 CSV 导出脚本
+│   ├── plot_results.py                    # 高清（300 DPI）实验结果论文配图生成脚本
+│   └── plot_raw_csv_demo.py               # 原始腹部混合与胸部参考信号分解绘图脚本
+└── results/
+    ├── csv/                               # C++ 实验导出的定量 CSV 结果
+    ├── figures/                           # 300 DPI 高清实验结果图
+    └── logs/                              # 可复现实验汇总日志（benchmark_summary.txt）
+```
+
+---
+
+## 环境依赖
+
+- **C++ 编译环境**：CMake ≥ 3.16、Ninja（或 Make）以及支持 C++17 的编译器（已在 Windows 10/11 + Visual Studio 2022 MSVC v143 下零警告通过，同时兼容 GCC/Clang）。
+- **Python 环境**（建议使用 Conda 虚拟环境，例如 `fecenv`，Python 3.10+）：
+  ```bash
+  pip install numpy scipy pandas matplotlib wfdb requests
+  ```
+
+---
+
+## 编译与运行 C++17 核心程序
+
+### 1. 编译工程
+
+**Windows（PowerShell，调用 VS2022 自带 CMake + Ninja + MSVC）：**
+```powershell
+.\build.ps1            # Release 编译，生成 build\fetal_ecg.exe
+.\build.ps1 -Clean     # 清理后重新编译
+```
+
+**通用 CMake（Linux / macOS / MinGW）：**
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+### 2. 运行实验
+
+```bash
+# 用法：fetal_ecg [--mode data|exp0|exp1-4|all] [--root <项目根目录>]
+
+# 一键运行数据校验与全部实验（Exp 0–4B，默认模式）
+./build/fetal_ecg --mode all
+
+# 仅校验预处理 CSV 数据完整性
+./build/fetal_ecg --mode data
+
+# 仅运行实验 0（人工合成信号正确性验证）
+./build/fetal_ecg --mode exp0
+
+# 运行实验 1–4 与 4B（FECGSYNDB 完整基准实验，结果写入 results/csv/）
+./build/fetal_ecg --mode exp1-4
+```
+
+---
+
+## Python 脚本使用说明
+
+所有脚本均位于 `scripts/` 目录下，建议在项目根目录并激活 Conda 环境（如 `conda activate fecenv`）后运行。
+
+### 1. 按需下载 FECGSYNDB 数据
+仅下载指定受试者与噪声等级的记录（每组约 19.5 MB），无需下载完整的 33.3 GB 数据库：
+```bash
+python scripts/download_fecgsyndb.py \
+  --subject sub01 \
+  --snrs snr00dB snr06dB snr12dB \
+  --rep l1 --case c0
+```
+
+### 2. 检查 WFDB 通道信息并导出 CSV
+查看采样率、各通道母体/胎儿幅值与串扰比，并导出包含腹部混合信号、母/胎/噪真值以及两路胸部参考（`Ch 33`、`Ch 34`）的 60 s 对齐 CSV：
+```bash
+# 检查头文件与通道统计信息
+python scripts/wfdb_to_csv.py \
+  --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
+  --inspect
+
+# 导出腹部 Ch 20 的 60 s CSV（含真实含噪胸部参考 Ch 33 & Ch 34）
+python scripts/wfdb_to_csv.py \
+  --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
+  --abd-ch 20 --ref-chs 33 34 --include-ref-noise --duration-sec 60 \
+  --out data/processed/sub01_snr06dB_l1_c0_ch20_60s.csv
+```
+
+### 3. 生成高清实验图表
+读取 `results/csv/*.csv`，自动在 `results/figures/` 下输出全套 300 DPI 学术配图（`fig1a` LMS 波形对比、`fig1b` RLS 波形对比、`fig2` 收敛曲线、`fig3` 参数敏感性、`fig4` 双参考与复杂度扩展、`fig5` 跨噪声鲁棒性）：
+```bash
+python scripts/plot_results.py
+```
+
+### 4. 查看原始 CSV 信号分解图
+读取 `data/processed/sub01_snr06dB_l1_c0_ch20_60s.csv` 并绘制 6 子图分解波形（输出至 `results/figures/fig0_raw_csv_decomposition.png`），直观展示腹部混合信号如何由 `m_abd + f_true + v_abd` 叠加而成，以及两路胸部参考（`Ch 34`、`Ch 33`）的形态差异：
+```bash
+python scripts/plot_raw_csv_demo.py
+```
+
+---
+
+## 核心实测结果（Ch 20，`snr06dB`，$M = 16$，稳态段 5–60 s）
+
+在真实含噪胸部参考条件下评测（输入信噪比 `SNR_in = -2.74 dB`）：
+
+| 算法配置 | 输出 SNR | 信噪比改善 $\Delta$SNR | RMSE | 相关系数 $r$ | 60 s 耗时 | 内存占用 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **单参考 LMS** | `+3.29 dB` | `+6.02 dB` | `0.1630` | `0.8232` | `1.25 ms` | `256 B` |
+| **双参考 LMS** | `+7.11 dB` | `+9.84 dB` | `0.1050` | `0.9126` | `2.28 ms` | `512 B` |
+| **单参考 RLS** | `+3.54 dB` | `+6.28 dB` | `0.1583` | `0.8298` | `4.51 ms` | `2.5 KB` |
+| **双参考 RLS** | **`+10.92 dB`** | **`+13.66 dB`** | **`0.0677`** | **`0.9608`** | `15.25 ms` | `9.0 KB` |
+
+- **跨噪声等级鲁棒性（`0 / 6 / 12 dB`，M = 16）**：双参考 RLS 全程领先，在 `Ch 20` 上取得 **`+9.11 / +13.66 / +19.55 dB`** 改善，在母体掩盖更严重的 `Ch 21` 上取得 **`+8.94 / +13.85 / +20.05 dB`** 改善。
+- **双参考 RLS 显著优于双参考 LMS 的机理**：`Ch 34` 与 `Ch 33` 信号功率相差约 4.1 倍，特征值扩散导致双参考 LMS 收敛受限；而 RLS 的 $32 \times 32$ 逆相关矩阵 $\mathbf{P}(n)$ 可对两路参考自动白化并协同抵消空间相关噪声。
+
+| LMS 提取波形对比（单参考 vs 双参考） | RLS 提取波形对比（单参考 vs 双参考） |
+| :---: | :---: |
+| ![LMS 波形对比](results/figures/fig1a_waveforms_lms_ch20.png) | ![RLS 波形对比](results/figures/fig1b_waveforms_rls_ch20.png) |

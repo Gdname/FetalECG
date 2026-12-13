@@ -1,0 +1,73 @@
+=====================================================================
+ FECGSYNDB Benchmark Suite (Exp 1, 2, 3, 4 & 4B Noise-Level Tests)
+=====================================================================
+Primary Record  : sub01_snr06dB_l1_c0, Ch 20 (60s, N=15000, Fs=250 Hz)
+Secondary Record: sub01_snr06dB_l1_c0, Ch 21 (stronger maternal masking)
+Steady-State Eval Window: [1250, 15000) = [5.0 s, 60.0 s)
+Ref Power       : P(x_ref34)=1.53140, P(x_ref33)=0.37188
+
+--- [Experiment 1] Single-Ref LMS Parameter Sweep (Ch 20, Ref=Ch34) ---
+  M= 8 -> best mu=0.000816, best SNR_out=3.19 dB
+  M=16 -> best mu=0.000408, best SNR_out=3.29 dB
+  M=32 -> best mu=0.000408, best SNR_out=3.21 dB
+  M=64 -> best mu=0.000204, best SNR_out=3.15 dB
+
+--- [Experiment 2] Single-Ref RLS Parameter Sweep (Ch 20, Ref=Ch34) ---
+  M= 8 -> best lambda=0.9999, best SNR_out=3.34 dB
+  M=16 -> best lambda=0.9999, best SNR_out=3.54 dB
+  M=32 -> best lambda=0.9999, best SNR_out=3.51 dB
+  M=64 -> best lambda=0.9999, best SNR_out=3.52 dB
+
+--- [Experiment 3] Fair LMS vs RLS Comparison (Ch 20, 1-Ref Ch34, 3-run median timing) ---
+Algo            M     Param   SNR_in  SNR_out     dSNR      RMSE  Corr(r)  Conv(N)  Time(ms)    Mem(B)
+------------------------------------------------------------------------------------------------------
+1-Ref LMS       8   0.00082    -2.74     3.19     5.92   0.16484   0.8206      504     0.641       128
+1-Ref RLS       8   0.99990    -2.74     3.34     6.08   0.16193   0.8241      371     1.782       768
+1-Ref LMS      16   0.00041    -2.74     3.29     6.02   0.16297   0.8232     1196     1.049       256
+1-Ref RLS      16   0.99990    -2.74     3.54     6.28   0.15831   0.8298      500     4.955      2560
+1-Ref LMS      32   0.00041    -2.74     3.21     5.94   0.16447   0.8194     1197     2.438       512
+1-Ref RLS      32   0.99990    -2.74     3.51     6.24   0.15887   0.8286      501    16.081      9216
+1-Ref LMS      64   0.00020    -2.74     3.15     5.89   0.16552   0.8172     1335     4.716      1024
+1-Ref RLS      64   0.99990    -2.74     3.52     6.26   0.15865   0.8292     1197    60.014     34816
+
+--- [Experiment 4] Single-Ref (Ch34) vs Dual-Ref (Ch34+Ch33) ANC (M=16) ---
+Channel Method         SNR_in  SNR_out     dSNR      RMSE  Corr(r)  Conv(N)  Time(ms)    Mem(B)
+-----------------------------------------------------------------------------------------------
+Ch20    1-Ref LMS       -2.74     3.29     6.02   0.16297   0.8232     1196     1.099       256
+Ch20    2-Ref LMS       -2.74     7.11     9.84   0.10501   0.9126     8953     2.244       512
+Ch20    1-Ref RLS       -2.74     3.54     6.28   0.15831   0.8298      500     5.045      2560
+Ch20    2-Ref RLS       -2.74    10.92    13.66   0.06768   0.9608     2985    15.901      9216
+Ch21    1-Ref LMS       -6.02     1.30     7.33   0.14194   0.7525     1197     1.064       256
+Ch21    2-Ref LMS       -6.02     4.33    10.35   0.10017   0.8486     8526     2.136       512
+Ch21    1-Ref RLS       -6.02     1.56     7.59   0.13776   0.7622      377     5.106      2560
+Ch21    2-Ref RLS       -6.02     7.83    13.85   0.06697   0.9237     2148    16.438      9216
+
+--- [Experiment 4B - P1] Noise-Level Robustness (snr00dB / snr06dB / snr12dB, M=16) ---
+Noise   Ch    Method         SNR_in  SNR_out     dSNR      RMSE  Corr(r)
+------------------------------------------------------------------------
+snr00dB Ch20  1-Ref LMS      -13.19   -10.27     2.91   0.31937   0.2866
+snr00dB Ch20  2-Ref LMS      -13.19    -8.14     5.05   0.24983   0.3485
+snr00dB Ch20  1-Ref RLS      -13.19   -10.07     3.12   0.31198   0.2893
+snr00dB Ch20  2-Ref RLS      -13.19    -4.08     9.11   0.15653   0.5114
+snr00dB Ch21  1-Ref LMS      -13.14    -9.68     3.46   0.29848   0.3140
+snr00dB Ch21  2-Ref LMS      -13.14    -7.98     5.16   0.24549   0.3687
+snr00dB Ch21  1-Ref RLS      -13.14    -9.48     3.66   0.29153   0.3195
+snr00dB Ch21  2-Ref RLS      -13.14    -4.20     8.94   0.15877   0.5045
+snr06dB Ch20  1-Ref LMS       -2.74     3.29     6.02   0.16297   0.8232
+snr06dB Ch20  2-Ref LMS       -2.74     7.11     9.84   0.10501   0.9126
+snr06dB Ch20  1-Ref RLS       -2.74     3.54     6.28   0.15831   0.8298
+snr06dB Ch20  2-Ref RLS       -2.74    10.92    13.66   0.06768   0.9608
+snr06dB Ch21  1-Ref LMS       -6.02     1.30     7.33   0.14194   0.7525
+snr06dB Ch21  2-Ref LMS       -6.02     4.33    10.35   0.10017   0.8486
+snr06dB Ch21  1-Ref RLS       -6.02     1.56     7.59   0.13776   0.7622
+snr06dB Ch21  2-Ref RLS       -6.02     7.83    13.85   0.06697   0.9237
+snr12dB Ch20  1-Ref LMS      -10.77    -3.52     7.25   0.13654   0.5455
+snr12dB Ch20  2-Ref LMS      -10.77     1.82    12.58   0.07384   0.7636
+snr12dB Ch20  1-Ref RLS      -10.77    -3.17     7.60   0.13107   0.5668
+snr12dB Ch20  2-Ref RLS      -10.77     8.78    19.55   0.03313   0.9356
+snr12dB Ch21  1-Ref LMS      -17.37    -8.32     9.05   0.11253   0.3545
+snr12dB Ch21  2-Ref LMS      -17.37    -3.56    13.81   0.06504   0.5356
+snr12dB Ch21  1-Ref RLS      -17.37    -8.03     9.35   0.10875   0.3655
+snr12dB Ch21  2-Ref RLS      -17.37     2.67    20.05   0.03173   0.7908
+
+[DONE] All benchmark CSV results saved to results/csv/ and log to results/logs/benchmark_summary.txt

@@ -1,0 +1,26 @@
+#pragma once
+
+#include <string>
+
+namespace fetal_ecg {
+
+class ExperimentRunner {
+public:
+    explicit ExperimentRunner(const std::string& project_root);
+
+    // Data integrity check & Experiment 0 (synthetic ground-truth validation)
+    bool run_data_reader_test() const;
+    bool run_experiment0_synthetic() const;
+
+    // FECGSYNDB benchmark suite (Exp 1-4 & 4B):
+    // Exp 1 (LMS parameter sweep), Exp 2 (RLS parameter sweep + delta check),
+    // Exp 3 (fair LMS vs RLS comparison across orders M = 8, 16, 32, 64),
+    // Exp 4 (1-Ref vs 2-Ref on Ch 20 & Ch 21),
+    // and Exp 4B (cross-noise robustness across snr00dB / snr06dB / snr12dB).
+    bool run_fecgsyndb_benchmarks() const;
+
+private:
+    std::string project_root_;
+};
+
+} // namespace fetal_ecg
