@@ -3,10 +3,12 @@
 #include "adaptive/LMSFilter.h"
 #include "adaptive/RLSFilter.h"
 #include "data/DataReader.h"
+#include "detector/QRSDetector.h"
 #include "filters/Preprocessor.h"
 #include "metrics/Metrics.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -850,6 +852,243 @@ bool ExperimentRunner::run_fecgsyndb_benchmarks() const {
 
     log_print("\n[DONE] All benchmark CSV results saved to results/csv/ and log to results/logs/benchmark_summary.txt\n");
     write_text_file(log_path.string(), log.str());
+    return true;
+}
+
+bool ExperimentRunner::run_experiment5_qrs() const {
+    const std::filesystem::path root(project_root_);
+    const std::filesystem::path csv_dir = root / "results/csv";
+    const std::filesystem::path log_path = root / "results/logs/exp5_qrs_summary.txt";
+    std::filesystem::create_directories(csv_dir);
+
+    std::ostringstream log;
+    auto log_print = [&](const std::string& s) {
+        std::cout << s;
+        log << s;
+    };
+
+    log_print("\n===========================================================================\n");
+    log_print(" [Experiment 5] Fetal QRS R-Peak Detection Benchmark (FECGSYNDB, M = 16)\n");
+    log_print("===========================================================================\n");
+
+    auto load_qrs_csv = [](const std::string& path) -> std::vector<std::size_t> {
+        auto ds = DataReader::load_csv(path, 250.0);
+        const auto& col = ds.get_column("sample_idx");
+        std::vector<std::size_t> idx;
+        idx.reserve(col.size());
+        for (double v : col) {
+            if (v >= 0.0) {
+                idx.push_back(static_cast<std::size_t>(std::llround(v)));
+            }
+        }
+        std::sort(idx.begin(), idx.end());
+        return idx;
+    };
+
+    auto filter_range = [](const std::vector<std::size_t>& peaks,
+                           std::size_t lo, std::size_t hi) -> std::vector<std::size_t> {
+        std::vector<std::size_t> out;
+        for (std::size_t p : peaks) {
+            if (p >= lo && p < hi) {
+                out.push_back(p);
+            }
+        }
+        return out;
+    };
+
+    constexpr std::size_t kStdOrder = 16;
+    constexpr double kLmsAlphaOpt = 0.005;
+    constexpr double kRlsLamOpt = 0.9999;
+    constexpr double kDefaultDelta = 0.01;
+    constexpr double kFs = 250.0;
+    constexpr std::size_t kEvalStart = 1250; // Exclude initial 5 s ANC convergence transient
+    const std::size_t kTolSamples = static_cast<std::size_t>(std::floor(0.050 * kFs + 1e-9)); // 12 samples (48 ms <= 50 ms)
+
+    QRSDetectorConfig qcfg;
+    qcfg.sample_rate_hz = kFs;
+    QRSDetector detector(qcfg);
+
+    {
+        std::ostringstream info;
+        info << "Matching tolerance : +/-" << kTolSamples << " samples (+/-"
+             << std::fixed << std::setprecision(1) << (kTolSamples * 1000.0 / kFs)
+             << " ms, strict <= 50 ms)\n"
+             << "Evaluation window  : 5.0 s .. 60.0 s (steady state, N_eval = 13,750)\n"
+             << "Detector config    : BP " << qcfg.bandpass_low_hz << "-" << qcfg.bandpass_high_hz
+             << " Hz (zero-phase Butterworth), MWI " << qcfg.mwi_window_ms
+             << " ms, refractory " << qcfg.refractory_ms << " ms\n"
+             << "FHR metric         : Median RR heart rate (bpm)\n\n"
+             << std::left << std::setw(9) << "Noise"
+             << std::setw(5) << "Ch"
+             << std::setw(11) << "Method"
+             << std::right << std::setw(5) << "TP"
+             << std::setw(5) << "FP"
+             << std::setw(5) << "FN"
+             << std::setw(8) << "Se(%)"
+             << std::setw(8) << "PPV(%)"
+             << std::setw(8) << "F1(%)"
+             << std::setw(8) << "MAE(ms)"
+             << std::setw(8) << "FHR_r"
+             << std::setw(8) << "FHR_d"
+             << std::setw(8) << "|dFHR|"
+             << std::setw(8) << "Det(ms)" << "\n"
+             << std::string(104, '-') << "\n";
+        log_print(info.str());
+    }
+
+    struct NoiseSpec {
+        int snr_db;
+        std::string tag;
+    };
+    const std::vector<NoiseSpec> noise_specs = {
+        {0, "snr00dB"},
+        {6, "snr06dB"},
+        {12, "snr12dB"}
+    };
+
+    std::vector<double> col_noise, col_ch, col_mid, col_tp, col_fp, col_fn,
+        col_se, col_ppv, col_f1, col_mae, col_fhr_r, col_fhr_d, col_fhr_err, col_det_ms;
+
+    std::ostringstream peaks_csv;
+    peaks_csv << "kind,method_id,sample_idx,time_s,is_tp\n";
+    bool wrote_ref_ch20_06 = false;
+
+    for (const auto& ns : noise_specs) {
+        const std::string qrs_file = (
+            root / ("data/processed/sub01_" + ns.tag + "_l1_c0_fqrs_60s.csv")
+        ).string();
+        if (!std::filesystem::exists(qrs_file)) {
+            log_print("  [ERROR] Missing fetal QRS annotation file: " + qrs_file + "\n");
+            return false;
+        }
+        const auto ref_all = load_qrs_csv(qrs_file);
+
+        for (int ch_num : {20, 21}) {
+            const std::string csv_file = (
+                root / ("data/processed/sub01_" + ns.tag + "_l1_c0_ch" + std::to_string(ch_num) + "_60s.csv")
+            ).string();
+            if (!std::filesystem::exists(csv_file)) {
+                log_print("  [WARN] Missing file: " + csv_file + "\n");
+                continue;
+            }
+            const auto cd = load_fecgsyndb_csv(csv_file);
+            const std::size_t n_total = cd.d_abd.size();
+            const auto ref_eval = filter_range(ref_all, kEvalStart, n_total);
+            const double fhr_ref = detector.estimate_median_heart_rate_bpm(ref_eval);
+
+            const double p1 = Preprocessor::signal_power(cd.x_ref34);
+            const double p12 = p1 + Preprocessor::signal_power(cd.x_ref33);
+            const double mu1 = kLmsAlphaOpt * (2.0 / (static_cast<double>(kStdOrder) * p1));
+            const double mu2 = kLmsAlphaOpt * (2.0 / (static_cast<double>(kStdOrder) * p12));
+
+            const auto r_lms1 = run_lms_timed({kStdOrder, 1, mu1}, cd.d_abd, {cd.x_ref34}, 1);
+            const auto r_lms2 = run_lms_timed({kStdOrder, 2, mu2}, cd.d_abd, {cd.x_ref34, cd.x_ref33}, 1);
+            const auto r_rls1 = run_rls_timed({kStdOrder, 1, kRlsLamOpt, kDefaultDelta}, cd.d_abd, {cd.x_ref34}, 1);
+            const auto r_rls2 = run_rls_timed({kStdOrder, 2, kRlsLamOpt, kDefaultDelta}, cd.d_abd, {cd.x_ref34, cd.x_ref33}, 1);
+
+            struct MethodSig {
+                std::string name;
+                const std::vector<double>* sig;
+            };
+            const std::vector<MethodSig> methods = {
+                {"Raw d(n)",  &cd.d_abd},
+                {"1-Ref LMS", &r_lms1.error_e},
+                {"2-Ref LMS", &r_lms2.error_e},
+                {"1-Ref RLS", &r_rls1.error_e},
+                {"2-Ref RLS", &r_rls2.error_e},
+                {"f_true",    &cd.f_true}
+            };
+
+            const bool save_peaks = (ns.snr_db == 6 && ch_num == 20);
+            if (save_peaks && !wrote_ref_ch20_06) {
+                for (std::size_t rp : ref_eval) {
+                    peaks_csv << "ref,-1," << rp << "," << std::fixed << std::setprecision(4)
+                              << (static_cast<double>(rp) / kFs) << ",1\n";
+                }
+                wrote_ref_ch20_06 = true;
+            }
+
+            for (std::size_t mi = 0; mi < methods.size(); ++mi) {
+                std::vector<std::size_t> det_all;
+                std::vector<double> dtimes;
+                for (int rep = 0; rep < 3; ++rep) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    det_all = detector.detect_r_peaks(*methods[mi].sig);
+                    const auto t1 = std::chrono::steady_clock::now();
+                    dtimes.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+                }
+                std::sort(dtimes.begin(), dtimes.end());
+                const double det_ms = dtimes[1];
+
+                const auto det_eval = filter_range(det_all, kEvalStart, n_total);
+                std::vector<bool> det_is_tp;
+                std::vector<bool> ref_is_tp;
+                const auto rm = Metrics::evaluate_r_peaks(
+                    det_eval, ref_eval, kTolSamples, kFs, &det_is_tp, &ref_is_tp
+                );
+                const double fhr_det = detector.estimate_median_heart_rate_bpm(det_eval);
+                const double fhr_err = std::abs(fhr_det - fhr_ref);
+
+                if (save_peaks) {
+                    for (std::size_t k = 0; k < det_eval.size(); ++k) {
+                        peaks_csv << "det," << mi << "," << det_eval[k] << ","
+                                  << std::fixed << std::setprecision(4)
+                                  << (static_cast<double>(det_eval[k]) / kFs) << ","
+                                  << (det_is_tp[k] ? 1 : 0) << "\n";
+                    }
+                }
+
+                col_noise.push_back(static_cast<double>(ns.snr_db));
+                col_ch.push_back(static_cast<double>(ch_num));
+                col_mid.push_back(static_cast<double>(mi));
+                col_tp.push_back(static_cast<double>(rm.tp));
+                col_fp.push_back(static_cast<double>(rm.fp));
+                col_fn.push_back(static_cast<double>(rm.fn));
+                col_se.push_back(rm.sensitivity * 100.0);
+                col_ppv.push_back(rm.ppv * 100.0);
+                col_f1.push_back(rm.f1 * 100.0);
+                col_mae.push_back(rm.mae_ms);
+                col_fhr_r.push_back(fhr_ref);
+                col_fhr_d.push_back(fhr_det);
+                col_fhr_err.push_back(fhr_err);
+                col_det_ms.push_back(det_ms);
+
+                std::ostringstream ss;
+                ss << std::left << std::setw(9) << ns.tag
+                   << std::setw(5) << ("Ch" + std::to_string(ch_num))
+                   << std::setw(11) << methods[mi].name
+                   << std::right << std::setw(5) << rm.tp
+                   << std::setw(5) << rm.fp
+                   << std::setw(5) << rm.fn
+                   << std::fixed
+                   << std::setw(8) << std::setprecision(2) << (rm.sensitivity * 100.0)
+                   << std::setw(8) << std::setprecision(2) << (rm.ppv * 100.0)
+                   << std::setw(8) << std::setprecision(2) << (rm.f1 * 100.0)
+                   << std::setw(8) << std::setprecision(2) << rm.mae_ms
+                   << std::setw(8) << std::setprecision(2) << fhr_ref
+                   << std::setw(8) << std::setprecision(2) << fhr_det
+                   << std::setw(8) << std::setprecision(2) << fhr_err
+                   << std::setw(8) << std::setprecision(3) << det_ms << "\n";
+                log_print(ss.str());
+            }
+            log_print("\n");
+        }
+    }
+
+    DataReader::save_csv(
+        (csv_dir / "exp5_qrs_detection.csv").string(),
+        {"noise_snr_db", "channel", "method_id", "tp", "fp", "fn",
+         "sensitivity_pct", "ppv_pct", "f1_pct", "mae_ms",
+         "fhr_ref_bpm", "fhr_det_bpm", "fhr_err_bpm", "det_ms"},
+        {col_noise, col_ch, col_mid, col_tp, col_fp, col_fn,
+         col_se, col_ppv, col_f1, col_mae,
+         col_fhr_r, col_fhr_d, col_fhr_err, col_det_ms}
+    );
+    write_text_file((csv_dir / "exp5_qrs_peaks_ch20.csv").string(), peaks_csv.str());
+    write_text_file(log_path.string(), log.str());
+
+    std::cout << "[DONE] Exp 5 saved to results/csv/exp5_qrs_detection.csv, "
+              << "results/csv/exp5_qrs_peaks_ch20.csv, and results/logs/exp5_qrs_summary.txt\n";
     return true;
 }
 

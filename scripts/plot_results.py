@@ -339,6 +339,139 @@ def plot_fig5_noise_robustness(csv_dir: str, fig_dir: str):
     print(f"Saved {out}")
 
 
+def plot_fig6_qrs_detection(csv_dir: str, fig_dir: str):
+    qrs_csv = os.path.join(csv_dir, "exp5_qrs_detection.csv")
+    peaks_csv = os.path.join(csv_dir, "exp5_qrs_peaks_ch20.csv")
+    wf_csv = os.path.join(csv_dir, "exp3_waveforms_ch20.csv")
+    if not (os.path.exists(qrs_csv) and os.path.exists(peaks_csv) and os.path.exists(wf_csv)):
+        print("Skipping fig6_qrs_detection (missing Exp 5 or waveform CSV).")
+        return
+
+    df_qrs = pd.read_csv(qrs_csv)
+    df_pk = pd.read_csv(peaks_csv)
+    df_wf = pd.read_csv(wf_csv)
+
+    fig = plt.figure(figsize=(12.6, 7.8))
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.08, 1.0], hspace=0.34, wspace=0.14)
+    ax_top = fig.add_subplot(gs[0, :])
+    ax_b1 = fig.add_subplot(gs[1, 0])
+    ax_b2 = fig.add_subplot(gs[1, 1], sharey=ax_b1)
+
+    fig.suptitle(
+        "实验 5：胎儿 QRS 波 R 峰检测效果与跨噪声 F1 对比（FECGSYNDB, sub01_l1_c0, M = 16, 稳态段 5–60 s）",
+        fontsize=12.5,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    t0, t1 = 30.0, 35.0
+    seg = df_wf[(df_wf["time_s"] >= t0) & (df_wf["time_s"] <= t1)]
+    t = seg["time_s"].values
+    sig = seg["e_rls_2ref"].values
+    ax_top.plot(t, sig, color=COLORS["rls2"], linewidth=1.25, label="双参考 RLS 提取信号 e(n)", zorder=2)
+
+    ref_seg = df_pk[(df_pk["kind"] == "ref") & (df_pk["time_s"] >= t0) & (df_pk["time_s"] <= t1)]
+    det_seg = df_pk[(df_pk["kind"] == "det") & (df_pk["method_id"] == 4) & (df_pk["time_s"] >= t0) & (df_pk["time_s"] <= t1)]
+
+    ymin, ymax = sig.min(), sig.max()
+    yr = ymax - ymin if ymax > ymin else 1.0
+    ax_top.set_ylim(ymin - 0.16 * yr, ymax + 0.22 * yr)
+
+    first_ref = True
+    for rt in ref_seg["time_s"].values:
+        ax_top.axvline(
+            rt, color=COLORS["truth"], linestyle=":", linewidth=1.05, alpha=0.78,
+            label="参考标注 fQRS (.qrs)" if first_ref else None, zorder=1
+        )
+        first_ref = False
+
+    tp_rows = det_seg[det_seg["is_tp"] == 1]
+    fp_rows = det_seg[det_seg["is_tp"] == 0]
+    if len(tp_rows) > 0:
+        idx_tp = tp_rows["sample_idx"].astype(int).values
+        ax_top.scatter(
+            tp_rows["time_s"].values, df_wf["e_rls_2ref"].values[idx_tp],
+            color="#15803D", edgecolor="white", linewidth=0.9, s=58, zorder=4,
+            label="正确检出 R 峰 (TP)"
+        )
+    if len(fp_rows) > 0:
+        idx_fp = fp_rows["sample_idx"].astype(int).values
+        ax_top.scatter(
+            fp_rows["time_s"].values, df_wf["e_rls_2ref"].values[idx_fp],
+            color="#DC2626", marker="x", linewidth=1.8, s=64, zorder=5,
+            label="误检 R 峰 (FP)"
+        )
+
+    r_row = df_qrs[(df_qrs["noise_snr_db"] == 6) & (df_qrs["channel"] == 20) & (df_qrs["method_id"] == 4)].iloc[0]
+    summary_txt = (
+        f"5–60 s 全段指标 (容差 ±48 ms): "
+        f"TP={int(r_row['tp'])}, FP={int(r_row['fp'])}, FN={int(r_row['fn'])}  |  "
+        f"Se={r_row['sensitivity_pct']:.2f}%, PPV={r_row['ppv_pct']:.2f}%, F1={r_row['f1_pct']:.2f}%  |  "
+        f"MAE={r_row['mae_ms']:.2f} ms  |  FHR={r_row['fhr_det_bpm']:.2f} bpm"
+    )
+    ax_top.text(
+        0.012, 0.94, summary_txt, transform=ax_top.transAxes,
+        va="top", ha="left", fontsize=9.2,
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#F8FAFC", edgecolor="#CBD5E1", alpha=0.95)
+    )
+    ax_top.set_title("(a) 双参考 RLS 提取波形与 R 峰检测定位（snr06dB, Ch 20, 稳态段 30–35 s）", loc="left", fontweight="bold")
+    ax_top.set_xlabel("时间 (s)")
+    ax_top.set_ylabel("幅值 (nu)")
+    ax_top.set_xlim(t0, t1)
+    ax_top.legend(loc="lower right", ncol=3, frameon=True, framealpha=0.92)
+
+    methods = [
+        (0, "原始 d(n)", "#94A3B8"),
+        (1, "1-Ref LMS", COLORS["lms1"]),
+        (2, "2-Ref LMS", COLORS["lms2"]),
+        (3, "1-Ref RLS", COLORS["rls1"]),
+        (4, "2-Ref RLS", COLORS["rls2"]),
+    ]
+    noise_levels = [0, 6, 12]
+    x = np.arange(len(noise_levels))
+    width = 0.16
+
+    for ax, ch_num, panel_tag in zip([ax_b1, ax_b2], [20, 21], ["(b) 腹部通道 Ch 20：F1 对比", "(c) 腹部通道 Ch 21：F1 对比"]):
+        ax.axhline(100.0, color=COLORS["truth"], linestyle="--", linewidth=1.0, alpha=0.65, label="f_true 真值上限 (100%)")
+        for idx, (mid, label, color) in enumerate(methods):
+            vals = [
+                df_qrs[(df_qrs["channel"] == ch_num) & (df_qrs["noise_snr_db"] == snr) & (df_qrs["method_id"] == mid)]["f1_pct"].values[0]
+                for snr in noise_levels
+            ]
+            offset = (idx - 2.0) * width
+            bars = ax.bar(x + offset, vals, width=width * 0.90, label=label, color=color, edgecolor="white", linewidth=0.6)
+            for b, v in zip(bars, vals):
+                ax.text(
+                    b.get_x() + b.get_width() / 2.0,
+                    v + 1.4,
+                    f"{v:.1f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.3,
+                    fontweight="bold",
+                )
+        ax.set_xticks(x)
+        ax.set_xticklabels(["0 dB (强噪声)", "6 dB (中等噪声)", "12 dB (母体强主导)"])
+        ax.set_xlabel("FECGSYNDB 记录噪声标称等级 (SNR_mn)")
+        ax.set_title(panel_tag, loc="left", fontweight="bold")
+        ax.set_ylim(0, 114.0)
+
+    ax_b1.set_ylabel("R 峰检测 F1 分数 (%)")
+    plt.setp(ax_b2.get_yticklabels(), visible=False)
+    handles, labels = ax_b1.get_legend_handles_labels()
+    fig.legend(
+        handles, labels, loc="lower center", ncol=6,
+        frameon=True, framealpha=0.95, fontsize=8.8,
+        bbox_to_anchor=(0.52, 0.008)
+    )
+
+    fig.subplots_adjust(left=0.06, right=0.98, top=0.915, bottom=0.125)
+    out = os.path.join(fig_dir, "fig6_qrs_detection.png")
+    fig.savefig(out)
+    plt.close(fig)
+    print(f"Saved {out}")
+
+
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(script_dir)
@@ -352,6 +485,7 @@ def main():
     plot_fig3_param_sensitivity(csv_dir, fig_dir)
     plot_fig4_dual_ref_and_complexity(csv_dir, fig_dir)
     plot_fig5_noise_robustness(csv_dir, fig_dir)
+    plot_fig6_qrs_detection(csv_dir, fig_dir)
     print("All figures generated successfully.")
 
 

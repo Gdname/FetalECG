@@ -184,11 +184,52 @@ def export_csv(
     print(f"Input SNR_in  : {snr_in:.2f} dB")
 
 
+def export_qrs_csv(
+    record_prefix: str,
+    out_csv: str,
+    source_key: str = "fecg1",
+    start_sec: float = 0.0,
+    duration_sec: float = 60.0,
+):
+    """Export QRS annotation indices (0-based within the exported segment) to CSV."""
+    hdr = wfdb.rdheader(f"{record_prefix}_{source_key}")
+    fs = hdr.fs
+    n_samples = hdr.sig_len
+    ann_path = f"{record_prefix}_{source_key}.qrs"
+    if not os.path.exists(ann_path):
+        raise FileNotFoundError(f"Missing QRS annotation file: {ann_path}")
+
+    ann = wfdb.rdann(f"{record_prefix}_{source_key}", "qrs")
+    start_idx = max(0, int(round(start_sec * fs)))
+    if duration_sec > 0:
+        end_idx = min(n_samples, start_idx + int(round(duration_sec * fs)))
+    else:
+        end_idx = n_samples
+
+    mask = (ann.sample >= start_idx) & (ann.sample < end_idx)
+    orig_samples = ann.sample[mask].astype(np.int64)
+    local_samples = orig_samples - start_idx
+    time_s = orig_samples.astype(np.float64) / fs
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_csv)), exist_ok=True)
+    df = pd.DataFrame({
+        "sample_idx": local_samples,
+        "time_s": time_s,
+    })
+    df.to_csv(out_csv, index=False, float_format="%.6f")
+    mean_hr = 0.0
+    if len(orig_samples) > 1:
+        mean_hr = 60.0 / np.mean(np.diff(orig_samples) / fs)
+    print(f"Exported QRS  : {out_csv} ({len(df)} beats, mean HR = {mean_hr:.2f} bpm)")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Inspect and convert FECGSYNDB WFDB records to CSV.")
     parser.add_argument("--prefix", required=True, help="WFDB record prefix without _mecg/_fecg1 suffix")
     parser.add_argument("--inspect", action="store_true", help="Inspect header and channel statistics")
     parser.add_argument("--out", help="Output CSV path")
+    parser.add_argument("--qrs-out", help="Output CSV path for reference QRS annotations (e.g. fecg1.qrs)")
+    parser.add_argument("--qrs-source", default="fecg1", choices=["fecg1", "mecg"], help="QRS annotation source (default: fecg1)")
     parser.add_argument("--abd-ch", type=int, default=1, help="1-based abdominal channel (1..32)")
     parser.add_argument("--ref-chs", type=int, nargs="+", default=[33, 34], help="1-based maternal reference channels")
     parser.add_argument(
@@ -214,7 +255,16 @@ def main():
             duration_sec=args.duration_sec,
         )
 
-    if not args.inspect and not args.out:
+    if args.qrs_out:
+        export_qrs_csv(
+            record_prefix=args.prefix,
+            out_csv=args.qrs_out,
+            source_key=args.qrs_source,
+            start_sec=args.start_sec,
+            duration_sec=args.duration_sec,
+        )
+
+    if not args.inspect and not args.out and not args.qrs_out:
         parser.print_help()
         sys.exit(1)
 

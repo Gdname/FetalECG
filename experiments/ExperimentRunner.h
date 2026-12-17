@@ -19,6 +19,10 @@ public:
     // and Exp 4B (cross-noise robustness across snr00dB / snr06dB / snr12dB).
     bool run_fecgsyndb_benchmarks() const;
 
+    // Exp 5: Fetal QRS R-peak detection benchmark (Se, PPV, F1, MAE, FHR error)
+    // across Raw d(n), 1/2-Ref LMS & RLS, and f_true oracle on snr00/06/12dB (Ch 20 & 21).
+    bool run_experiment5_qrs() const;
+
 private:
     std::string project_root_;
 };

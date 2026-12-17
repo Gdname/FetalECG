@@ -138,34 +138,53 @@ std::size_t Metrics::estimate_convergence_samples(
 RPeakMetrics Metrics::evaluate_r_peaks(
     const std::vector<std::size_t>& detected,
     const std::vector<std::size_t>& reference,
-    std::size_t tolerance_samples
+    std::size_t tolerance_samples,
+    double sample_rate_hz,
+    std::vector<bool>* det_is_tp,
+    std::vector<bool>* ref_is_tp
 ) {
-    std::vector<bool> ref_matched(reference.size(), false);
-    RPeakMetrics m;
-
-    for (std::size_t det : detected) {
-        std::size_t best_j = reference.size();
-        std::size_t best_dist = tolerance_samples + 1;
+    struct MatchCandidate {
+        std::size_t dist;
+        std::size_t det_i;
+        std::size_t ref_j;
+    };
+    std::vector<MatchCandidate> pairs;
+    for (std::size_t i = 0; i < detected.size(); ++i) {
+        const std::size_t det = detected[i];
         for (std::size_t j = 0; j < reference.size(); ++j) {
-            if (ref_matched[j]) continue;
-            const std::size_t dist = (det >= reference[j]) ? (det - reference[j]) : (reference[j] - det);
-            if (dist <= tolerance_samples && dist < best_dist) {
-                best_dist = dist;
-                best_j = j;
+            const std::size_t ref = reference[j];
+            const std::size_t dist = (det >= ref) ? (det - ref) : (ref - det);
+            if (dist <= tolerance_samples) {
+                pairs.push_back({dist, i, j});
             }
         }
-        if (best_j < reference.size()) {
-            ref_matched[best_j] = true;
+    }
+    std::sort(pairs.begin(), pairs.end(), [](const MatchCandidate& a, const MatchCandidate& b) {
+        if (a.dist != b.dist) return a.dist < b.dist;
+        if (a.ref_j != b.ref_j) return a.ref_j < b.ref_j;
+        return a.det_i < b.det_i;
+    });
+
+    std::vector<bool> det_matched(detected.size(), false);
+    std::vector<bool> ref_matched(reference.size(), false);
+    RPeakMetrics m;
+    double sum_abs_err_samples = 0.0;
+
+    for (const auto& p : pairs) {
+        if (!det_matched[p.det_i] && !ref_matched[p.ref_j]) {
+            det_matched[p.det_i] = true;
+            ref_matched[p.ref_j] = true;
             ++m.tp;
-        } else {
-            ++m.fp;
+            sum_abs_err_samples += static_cast<double>(p.dist);
         }
     }
 
-    for (bool matched : ref_matched) {
-        if (!matched) ++m.fn;
-    }
+    m.fp = detected.size() - m.tp;
+    m.fn = reference.size() - m.tp;
 
+    if (m.tp > 0 && sample_rate_hz > 0.0) {
+        m.mae_ms = (sum_abs_err_samples / static_cast<double>(m.tp)) * (1000.0 / sample_rate_hz);
+    }
     if (m.tp + m.fn > 0) {
         m.sensitivity = static_cast<double>(m.tp) / static_cast<double>(m.tp + m.fn);
     }
@@ -174,6 +193,13 @@ RPeakMetrics Metrics::evaluate_r_peaks(
     }
     if (m.sensitivity + m.ppv > 0.0) {
         m.f1 = 2.0 * m.sensitivity * m.ppv / (m.sensitivity + m.ppv);
+    }
+
+    if (det_is_tp != nullptr) {
+        *det_is_tp = std::move(det_matched);
+    }
+    if (ref_is_tp != nullptr) {
+        *ref_is_tp = std::move(ref_matched);
     }
     return m;
 }

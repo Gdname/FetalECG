@@ -17,13 +17,13 @@
   - **单参考（1-Ref）**：使用母体胸部参考通道 `Ch 34`。
   - **双参考（2-Ref）**：组合使用两路互补的母体胸部参考通道 `Ch 34` + `Ch 33`（两路信号相关系数仅 $r = 0.44$，互补投影母体三维心电向量）。
 - **实验数据**：选取 PhysioNet `FECGSYNDB v1.0.0` 单胎基础场景的三档噪声记录（`sub01_snr{00,06,12}dB_l1_c0`，采样率 250 Hz，每段 60 s = 15,000 个采样点，腹部主通道 `Ch 20` 与 `Ch 21`）。
-- **已实现实验（`Exp 0` – `Exp 4B`）**：
+- **已实现实验（`Exp 0` – `Exp 5`）**：
   - `Exp 0`：人工可控混合信号验证，确认单/双参考 LMS 与 RLS 滤波器正确收敛。
   - `Exp 1 / 2`：LMS 步长 $\mu$、RLS 遗忘因子 $\lambda$ 与协方差初值 $\delta$ 参数敏感性扫描。
   - `Exp 3`：在相同阶数 $M \in \{8, 16, 32, 64\}$ 下公平对比 LMS 与 RLS（输出信噪比 SNR、RMSE、相关系数 $r$、60 s 耗时与内存占用）。
   - `Exp 4 / 4B`：单参考 vs 双参考对比（`Ch 20` 与 `Ch 21`），以及跨噪声等级（`0 dB`、`6 dB`、`12 dB`）鲁棒性对比。
-
-> **说明**：胎儿 QRS 波 R 峰检测模块（`detector/QRSDetector`）**暂未实现**，目前仅保留接口占位。
+  - `Exp 5`：胎儿 QRS 波 R 峰检测基准评测（`detector/QRSDetector`），对照 PhysioNet `.qrs` 参考标注统计灵敏度 `Se`、阳性预测值 `PPV`、`F1`、定位误差 `MAE` 及中位 RR 胎心率误差 `|ΔFHR|`（严格匹配容差 `±48 ms`）。
+- **胎儿 QRS 检测模块（`detector/QRSDetector`）**：采样率无关、零第三方依赖的纯 C++17 改进 Pan-Tompkins 检测器，包含零相位二阶 Butterworth 带通滤波（`10–45 Hz`）、自适应步长五点微分、平方、中心化移动窗积分（`60 ms`）、基于分块中位数的鲁棒双阈值自适应跟踪与回溯搜索（`220 ms` 不应期），以及极性无关的局部 `|bandpass|` 极值精定位。
 
 ---
 
@@ -35,22 +35,22 @@ FetalECG/
 ├── README_zh.md                           # 中文项目说明（当前文件）
 ├── CMakeLists.txt                         # CMake 构建配置（C++17，零第三方依赖）
 ├── build.ps1                              # Windows 一键编译脚本（VS2022 + Ninja + MSVC）
-├── main.cpp                               # 命令行入口（--mode data|exp0|exp1-4|all）
+├── main.cpp                               # 命令行入口（--mode data|exp0|exp1-4|exp5|all）
 ├── data/
 │   ├── DataReader.{h,cpp}                 # CSV 信号读取与数据完整性校验模块
 │   ├── raw/                               # 下载的 PhysioNet WFDB 原始数据（本地存放）
-│   └── processed/                         # 导出的 60 s 对齐 CSV（Ch 20 / Ch 21, 0/6/12 dB）
+│   └── processed/                         # 导出的 60 s 对齐 CSV 与参考 .qrs 标注 CSV
 ├── filters/
 │   └── Preprocessor.{h,cpp}               # 去直流与信号预处理模块
 ├── adaptive/
 │   ├── LMSFilter.{h,cpp}                  # 单参考 / 双参考 LMS 自适应滤波器
 │   └── RLSFilter.{h,cpp}                  # 单参考 / 双参考 RLS 自适应滤波器
 ├── metrics/
-│   └── Metrics.{h,cpp}                    # SNR_in/out、ΔSNR、RMSE、相关系数 r、滑动 MSE
+│   └── Metrics.{h,cpp}                    # SNR_in/out、ΔSNR、RMSE、r、滑动 MSE、Se/PPV/F1/MAE
 ├── detector/
-│   └── QRSDetector.{h,cpp}                # 胎儿 QRS 波 R 峰检测接口（暂未实现）
+│   └── QRSDetector.{h,cpp}                # 采样率无关的胎儿 QRS 波 R 峰检测器
 ├── experiments/
-│   └── ExperimentRunner.{h,cpp}           # Exp 0–4B 自动化基准实验流程
+│   └── ExperimentRunner.{h,cpp}           # Exp 0–5 自动化基准实验流程
 ├── scripts/                               # Python 辅助脚本（数据获取、转换与可视化）
 │   ├── download_fecgsyndb.py              # PhysioNet FECGSYNDB 按需下载脚本
 │   ├── wfdb_to_csv.py                     # WFDB 通道统计检查与 CSV 导出脚本
@@ -93,9 +93,9 @@ cmake --build build
 ### 2. 运行实验
 
 ```bash
-# 用法：fetal_ecg [--mode data|exp0|exp1-4|all] [--root <项目根目录>]
+# 用法：fetal_ecg [--mode data|exp0|exp1-4|exp5|all] [--root <项目根目录>]
 
-# 一键运行数据校验与全部实验（Exp 0–4B，默认模式）
+# 一键运行数据校验与全部实验（Exp 0–5，默认模式）
 ./build/fetal_ecg --mode all
 
 # 仅校验预处理 CSV 数据完整性
@@ -106,6 +106,9 @@ cmake --build build
 
 # 运行实验 1–4 与 4B（FECGSYNDB 完整基准实验，结果写入 results/csv/）
 ./build/fetal_ecg --mode exp1-4
+
+# 运行实验 5（对照 .qrs 标注的胎儿 QRS 波 R 峰检测评测）
+./build/fetal_ecg --mode exp5
 ```
 
 ---
@@ -136,10 +139,14 @@ python scripts/wfdb_to_csv.py \
   --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
   --abd-ch 20 --ref-chs 33 34 --include-ref-noise --duration-sec 60 \
   --out data/processed/sub01_snr06dB_l1_c0_ch20_60s.csv
+# 导出 60 s 参考胎儿 QRS 标注（.qrs -> CSV）
+python scripts/wfdb_to_csv.py \
+  --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
+  --qrs-out data/processed/sub01_snr06dB_l1_c0_fqrs_60s.csv --duration-sec 60
 ```
 
 ### 3. 生成高清实验图表
-读取 `results/csv/*.csv`，自动在 `results/figures/` 下输出全套 300 DPI 学术配图（`fig1a` LMS 波形对比、`fig1b` RLS 波形对比、`fig2` 收敛曲线、`fig3` 参数敏感性、`fig4` 双参考与复杂度扩展、`fig5` 跨噪声鲁棒性）：
+读取 `results/csv/*.csv`，自动在 `results/figures/` 下输出全套 300 DPI 学术配图（`fig1a` LMS 波形对比、`fig1b` RLS 波形对比、`fig2` 收敛曲线、`fig3` 参数敏感性、`fig4` 双参考与复杂度扩展、`fig5` 跨噪声鲁棒性、`fig6` 胎儿 QRS R 峰检测对比）：
 ```bash
 python scripts/plot_results.py
 ```
@@ -169,3 +176,17 @@ python scripts/plot_raw_csv_demo.py
 | LMS 提取波形对比（单参考 vs 双参考） | RLS 提取波形对比（单参考 vs 双参考） |
 | :---: | :---: |
 | ![LMS 波形对比](results/figures/fig1a_waveforms_lms_ch20.png) | ![RLS 波形对比](results/figures/fig1b_waveforms_rls_ch20.png) |
+
+### 胎儿 QRS 波 R 峰检测结果（`Exp 5`，稳态段 5–60 s，容差 `±48 ms`，132 个参考 R 峰）
+
+独立 C++17 `QRSDetector` 处理单段 60 s（250 Hz）信号耗时仅 **`~0.7–1.0 ms`**，在全部 6 组纯净真值 `f_true` 上均达到 **`100.00%` F1**（`132/132` TP，`0` FP，`0` FN）：
+
+| 测试记录（`Ch 20`） | 原始 `d(n)` F1 | 单参考 LMS F1 | 双参考 LMS F1 | 单参考 RLS F1 | **双参考 RLS F1** | 双参考 RLS MAE / ΔFHR |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `snr00dB`（`SNR_in = -13.19 dB`） | `31.91%` | `37.35%` | `42.31%` | `36.92%` | **`76.63%`** | `7.84 ms` / `0.68 bpm` |
+| `snr06dB`（`SNR_in = -2.74 dB`） | `50.39%` | `93.54%` | `100.00%` | `97.34%` | **`100.00%`** | `3.94 ms` / `0.00 bpm` |
+| `snr12dB`（`SNR_in = -10.77 dB`\*） | `20.87%` | `20.87%` | `67.72%` | `19.13%` | **`100.00%`** | `6.36 ms` / `0.00 bpm` |
+
+*\*注：在 FECGSYNDB 中，`snr12dB` 仅表示背景噪声更低（`SNR_mn = 12 dB`），该次仿真实现的母胎幅值比显著偏高（`Ch 20` 的 `SNR_in = -10.77 dB`，`Ch 21` 为 `-17.37 dB`）。单参考 ANC 无法充分抑制正交残留母体心电，而双参考 RLS 有效抵消母体干扰并在两通道均实现 `100.00%` F1。*
+
+![胎儿 QRS 检测对比](results/figures/fig6_qrs_detection.png)

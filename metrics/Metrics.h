@@ -22,6 +22,7 @@ struct RPeakMetrics {
     double sensitivity = 0.0;
     double ppv = 0.0;
     double f1 = 0.0;
+    double mae_ms = 0.0; // Mean absolute timing error of matched TP peaks (ms)
 };
 
 class Metrics {
@@ -54,11 +55,16 @@ public:
         std::size_t hold_samples = 250
     );
 
-    // Compute Sensitivity, PPV, F1 for R-peak detection (used in Phase 2 real-data evaluation).
+    // Compute Sensitivity, PPV, F1, and TP localization MAE (ms) for R-peak detection.
+    // Uses greedy nearest-pair one-to-one matching within tolerance_samples.
+    // Optional output flags record per-peak TP status for detected/reference arrays.
     static RPeakMetrics evaluate_r_peaks(
         const std::vector<std::size_t>& detected,
         const std::vector<std::size_t>& reference,
-        std::size_t tolerance_samples
+        std::size_t tolerance_samples,
+        double sample_rate_hz = 250.0,
+        std::vector<bool>* det_is_tp = nullptr,
+        std::vector<bool>* ref_is_tp = nullptr
     );
 };
 

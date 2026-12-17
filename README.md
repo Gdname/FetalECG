@@ -17,13 +17,13 @@ This repository focuses on **single-reference (1-Ref)** and **dual-reference (2-
   - **Single-Reference (1-Ref)**: Maternal thoracic reference `Ch 34`.
   - **Dual-Reference (2-Ref)**: Complementary maternal thoracic references `Ch 34` + `Ch 33` (cross-correlation $r = 0.44$, capturing orthogonal 3D VCG projections).
 - **Dataset**: Selected baseline singleton records from PhysioNet `FECGSYNDB v1.0.0` (`sub01_snr{00,06,12}dB_l1_c0`, 250 Hz, 60 s = 15,000 samples per segment, abdominal channels `Ch 20` and `Ch 21`).
-- **Built-in Experiments (`Exp 0` – `Exp 4B`)**:
+- **Built-in Experiments (`Exp 0` – `Exp 5`)**:
   - `Exp 0`: Synthetic ground-truth validation (verifies 1-Ref & 2-Ref LMS/RLS convergence).
   - `Exp 1 / 2`: Parameter sweeps over LMS step size $\mu$, RLS forgetting factor $\lambda$, and covariance initialization $\delta$.
   - `Exp 3`: Fair LMS vs. RLS comparison across filter orders $M \in \{8, 16, 32, 64\}$ (SNR, RMSE, Pearson $r$, runtime, memory footprint).
   - `Exp 4 / 4B`: Single-reference vs. dual-reference comparison (`Ch 20` & `Ch 21`) and cross-noise robustness (`0 dB`, `6 dB`, `12 dB`).
-
-> **Note**: Fetal QRS R-peak detection (`detector/QRSDetector`) is **not yet implemented** (currently a placeholder interface).
+  - `Exp 5`: Fetal QRS R-peak detection benchmark (`detector/QRSDetector`) evaluated against PhysioNet `.qrs` annotations (`Se`, `PPV`, `F1`, localization `MAE`, and median-RR fetal heart rate error `|ΔFHR|`, strict tolerance `±48 ms`).
+- **Fetal QRS Detector (`detector/QRSDetector`)**: Sampling-rate-agnostic, zero-dependency C++17 detector adapted from Pan-Tompkins — zero-phase 2nd-order Butterworth bandpass (`10–45 Hz`), rate-adaptive 5-point derivative, squaring, centered moving-window integration (`60 ms`), block-median-initialized adaptive dual-thresholding with search-back and `220 ms` refractory period, and polarity-invariant local `|bandpass|` extrema refinement.
 
 ---
 
@@ -35,22 +35,22 @@ FetalECG/
 ├── README_zh.md                           # Project overview & usage guide (简体中文)
 ├── CMakeLists.txt                         # CMake build config (C++17, zero C++ deps)
 ├── build.ps1                              # Windows one-click build script (VS2022 + Ninja + MSVC)
-├── main.cpp                               # CLI entry point (--mode data|exp0|exp1-4|all)
+├── main.cpp                               # CLI entry point (--mode data|exp0|exp1-4|exp5|all)
 ├── data/
 │   ├── DataReader.{h,cpp}                 # CSV signal loader & dataset integrity validator
 │   ├── raw/                               # Downloaded PhysioNet WFDB records (local)
-│   └── processed/                         # Exported 60 s CSV files (Ch 20 / Ch 21, 0/6/12 dB)
+│   └── processed/                         # Exported 60 s CSVs & reference .qrs annotation CSVs
 ├── filters/
 │   └── Preprocessor.{h,cpp}               # DC removal & signal preprocessing
 ├── adaptive/
 │   ├── LMSFilter.{h,cpp}                  # Single- & dual-reference LMS filter
 │   └── RLSFilter.{h,cpp}                  # Single- & dual-reference RLS filter
 ├── metrics/
-│   └── Metrics.{h,cpp}                    # SNR_in/out, ΔSNR, RMSE, Pearson r, moving MSE
+│   └── Metrics.{h,cpp}                    # SNR_in/out, ΔSNR, RMSE, r, moving MSE, Se/PPV/F1/MAE
 ├── detector/
-│   └── QRSDetector.{h,cpp}                # Fetal QRS R-peak detector (not yet implemented)
+│   └── QRSDetector.{h,cpp}                # Sampling-rate-agnostic fetal QRS R-peak detector
 ├── experiments/
-│   └── ExperimentRunner.{h,cpp}           # Automated Exp 0–4B benchmark pipeline
+│   └── ExperimentRunner.{h,cpp}           # Automated Exp 0–5 benchmark pipeline
 ├── scripts/                               # Python utilities (data & visualization)
 │   ├── download_fecgsyndb.py              # Targeted PhysioNet FECGSYNDB downloader
 │   ├── wfdb_to_csv.py                     # WFDB inspector & CSV exporter
@@ -93,9 +93,9 @@ cmake --build build
 ### 2. Run Experiments
 
 ```bash
-# Usage: fetal_ecg [--mode data|exp0|exp1-4|all] [--root <project_root>]
+# Usage: fetal_ecg [--mode data|exp0|exp1-4|exp5|all] [--root <project_root>]
 
-# Run data validation and all experiments (Exp 0–4B, default)
+# Run data validation and all experiments (Exp 0–5, default)
 ./build/fetal_ecg --mode all
 
 # Validate processed CSV files only
@@ -106,6 +106,9 @@ cmake --build build
 
 # Run Experiments 1–4 & 4B on FECGSYNDB (writes outputs to results/csv/)
 ./build/fetal_ecg --mode exp1-4
+
+# Run Experiment 5 (fetal QRS R-peak detection benchmark against .qrs annotations)
+./build/fetal_ecg --mode exp5
 ```
 
 ---
@@ -136,10 +139,14 @@ python scripts/wfdb_to_csv.py \
   --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
   --abd-ch 20 --ref-chs 33 34 --include-ref-noise --duration-sec 60 \
   --out data/processed/sub01_snr06dB_l1_c0_ch20_60s.csv
+# Export 60 s reference fetal QRS annotations (.qrs -> CSV)
+python scripts/wfdb_to_csv.py \
+  --prefix data/raw/fecgsyndb/sub01/snr06dB/sub01_snr06dB_l1_c0 \
+  --qrs-out data/processed/sub01_snr06dB_l1_c0_fqrs_60s.csv --duration-sec 60
 ```
 
 ### 3. Generate Academic Figures from C++ Results
-Reads `results/csv/*.csv` and outputs 300 DPI figures into `results/figures/` (`fig1a` LMS 4-panel waveform, `fig1b` RLS 4-panel waveform, `fig2` convergence curves, `fig3` parameter sensitivity, `fig4` dual-ref & complexity scaling, `fig5` cross-noise robustness):
+Reads `results/csv/*.csv` and outputs 300 DPI figures into `results/figures/` (`fig1a` LMS 4-panel waveform, `fig1b` RLS 4-panel waveform, `fig2` convergence curves, `fig3` parameter sensitivity, `fig4` dual-ref & complexity scaling, `fig5` cross-noise robustness, `fig6` fetal QRS R-peak detection):
 ```bash
 python scripts/plot_results.py
 ```
@@ -169,3 +176,17 @@ Evaluated with realistic noisy maternal references (`Input SNR_in = -2.74 dB`):
 | LMS Extraction (1-Ref vs. 2-Ref) | RLS Extraction (1-Ref vs. 2-Ref) |
 | :---: | :---: |
 | ![LMS Waveforms](results/figures/fig1a_waveforms_lms_ch20.png) | ![RLS Waveforms](results/figures/fig1b_waveforms_rls_ch20.png) |
+
+### Fetal QRS R-Peak Detection (`Exp 5`, Steady-State 5–60 s, Tolerance `±48 ms`, 132 Reference Beats)
+
+The standalone C++17 `QRSDetector` takes **`~0.7–1.0 ms`** per 60 s segment (250 Hz) and achieves **`100.00%` F1** (`132/132` TP, `0` FP, `0` FN) on all six clean `f_true` oracle signals:
+
+| Record (`Ch 20`) | `Raw d(n)` F1 | `1-Ref LMS` F1 | `2-Ref LMS` F1 | `1-Ref RLS` F1 | **`2-Ref RLS` F1** | `2-Ref RLS` MAE / ΔFHR |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `snr00dB` (`SNR_in = -13.19 dB`) | `31.91%` | `37.35%` | `42.31%` | `36.92%` | **`76.63%`** | `7.84 ms` / `0.68 bpm` |
+| `snr06dB` (`SNR_in = -2.74 dB`) | `50.39%` | `93.54%` | `100.00%` | `97.34%` | **`100.00%`** | `3.94 ms` / `0.00 bpm` |
+| `snr12dB` (`SNR_in = -10.77 dB`*) | `20.87%` | `20.87%` | `67.72%` | `19.13%` | **`100.00%`** | `6.36 ms` / `0.00 bpm` |
+
+*\*Note: In FECGSYNDB, `snr12dB` denotes lower background noise (`SNR_mn = 12 dB`), while this particular realization has a much stronger maternal-to-fetal ratio (`SNR_in = -10.77 dB` on `Ch 20`, `-17.37 dB` on `Ch 21`). Single-reference ANC leaves dominant residual mECG, whereas 2-Ref RLS suppresses it and reaches `100.00%` F1 on both channels.*
+
+![Fetal QRS Detection](results/figures/fig6_qrs_detection.png)
