@@ -12,17 +12,17 @@ Standalone **C++17** implementation and quantitative benchmark of **Single-Refer
 
 This repository focuses on **single-reference (1-Ref)** and **dual-reference (2-Ref)** adaptive maternal ECG cancellation:
 
-- **Algorithms**: Pure C++17 (`double`, zero third-party C++ dependencies) implementations of **LMS** ($O(L)$) and **RLS** ($O(L^2)$) with unified multi-reference input matrix concatenation $\mathbf{U}(n) \in \mathbb{R}^{(K \cdot M) \times 1}$ ($K \in \{1, 2\}$).
-- **Reference Configurations**:
-  - **Single-Reference (1-Ref)**: Maternal thoracic reference `Ch 34`.
-  - **Dual-Reference (2-Ref)**: Complementary maternal thoracic references `Ch 34` + `Ch 33` (cross-correlation $r = 0.44$, capturing orthogonal 3D VCG projections).
-- **Dataset**: Selected baseline singleton records from PhysioNet `FECGSYNDB v1.0.0` (`sub01_snr{00,06,12}dB_l1_c0`, 250 Hz, 60 s = 15,000 samples per segment, abdominal channels `Ch 20` and `Ch 21`).
-- **Built-in Experiments (`Exp 0` – `Exp 5`)**:
+- **Algorithms**: Pure C++17 (`double`, zero third-party C++ dependencies) implementations of **LMS** ($O(L)$) and **RLS** ($O(L^2)$) with unified multi-reference input matrix concatenation $\mathbf{U}(n) \in \mathbb{R}^{(K \cdot M) \times 1}$ ($K \in \{1, 2, 3\}$).
+- **Datasets**:
+  - **Simulated (`FECGSYNDB v1.0.0`, PhysioNet)**: `sub01_snr{00,06,12}dB_l1_c0`, 250 Hz, 60 s = 15,000 samples per segment, abdominal channels `Ch 20` & `Ch 21`, maternal references `Ch 34` (1-Ref) & `Ch 33` (2-Ref).
+  - **Real Clinical (*Data in Brief* 2020, DOI: `10.1016/j.dib.2020.106399`, Mendeley `64zy9f2dkf/1`)**: 21 recordings × 15 s from 17 pregnant women (3 maternal thoracic leads + 3 abdominal leads + expert fetal R-peak annotations), zero-phase filtered (`1–100 Hz` BP + `50 Hz` notch) and 8× decimated (`2048 Hz → 256 Hz`, 3,840 samples/record).
+- **Built-in Experiments (`Exp 0` – `Exp 6`)**:
   - `Exp 0`: Synthetic ground-truth validation (verifies 1-Ref & 2-Ref LMS/RLS convergence).
   - `Exp 1 / 2`: Parameter sweeps over LMS step size $\mu$, RLS forgetting factor $\lambda$, and covariance initialization $\delta$.
   - `Exp 3`: Fair LMS vs. RLS comparison across filter orders $M \in \{8, 16, 32, 64\}$ (SNR, RMSE, Pearson $r$, runtime, memory footprint).
   - `Exp 4 / 4B`: Single-reference vs. dual-reference comparison (`Ch 20` & `Ch 21`) and cross-noise robustness (`0 dB`, `6 dB`, `12 dB`).
   - `Exp 5`: Fetal QRS R-peak detection benchmark (`detector/QRSDetector`) evaluated against PhysioNet `.qrs` annotations (`Se`, `PPV`, `F1`, localization `MAE`, and median-RR fetal heart rate error `|ΔFHR|`, strict tolerance `±48 ms`).
+  - `Exp 6`: Real clinical dataset validation across all 21 recordings (1/2/3-Ref LMS & RLS with standardized references and symmetric look-ahead delay `M/2 = 31.25 ms`, evaluated strictly via R-peak `Se`, `PPV`, `F1`, `MAE`, and `|ΔFHR|` against expert annotations; no waveform SNR/RMSE is computed since no ground-truth fECG exists).
 - **Fetal QRS Detector (`detector/QRSDetector`)**: Sampling-rate-agnostic, zero-dependency C++17 detector adapted from Pan-Tompkins — zero-phase 2nd-order Butterworth bandpass (`10–45 Hz`), rate-adaptive 5-point derivative, squaring, centered moving-window integration (`60 ms`), block-median-initialized adaptive dual-thresholding with search-back and `220 ms` refractory period, and polarity-invariant local `|bandpass|` extrema refinement.
 
 ---
@@ -35,11 +35,11 @@ FetalECG/
 ├── README_zh.md                           # Project overview & usage guide (简体中文)
 ├── CMakeLists.txt                         # CMake build config (C++17, zero C++ deps)
 ├── build.ps1                              # Windows one-click build script (VS2022 + Ninja + MSVC)
-├── main.cpp                               # CLI entry point (--mode data|exp0|exp1-4|exp5|all)
+├── main.cpp                               # CLI entry point (--mode data|exp0|exp1-4|exp5|exp6|all)
 ├── data/
 │   ├── DataReader.{h,cpp}                 # CSV signal loader & dataset integrity validator
-│   ├── raw/                               # Downloaded PhysioNet WFDB records (local)
-│   └── processed/                         # Exported 60 s CSVs & reference .qrs annotation CSVs
+│   ├── raw/                               # Raw PhysioNet & Mendeley downloads (gitignored)
+│   └── processed/                         # FECGSYNDB 60 s CSVs + real2020/ (21 x 15 s @ 256 Hz)
 ├── filters/
 │   └── Preprocessor.{h,cpp}               # DC removal & signal preprocessing
 ├── adaptive/
@@ -53,7 +53,9 @@ FetalECG/
 │   └── ExperimentRunner.{h,cpp}           # Automated Exp 0–5 benchmark pipeline
 ├── scripts/                               # Python utilities (data & visualization)
 │   ├── download_fecgsyndb.py              # Targeted PhysioNet FECGSYNDB downloader
-│   ├── wfdb_to_csv.py                     # WFDB inspector & CSV exporter
+│   ├── wfdb_to_csv.py                     # WFDB inspector, CSV & .qrs exporter
+│   ├── download_real2020.py               # 2020 real dataset downloader (SHA-256 verified)
+│   ├── prepare_real2020.py                # 2048 Hz -> 256 Hz preprocessing & annotation export
 │   ├── plot_results.py                    # High-DPI (300 DPI) academic figure generator
 │   └── plot_raw_csv_demo.py               # Raw abdominal vs. reference decomposition plot
 └── results/
@@ -93,9 +95,9 @@ cmake --build build
 ### 2. Run Experiments
 
 ```bash
-# Usage: fetal_ecg [--mode data|exp0|exp1-4|exp5|all] [--root <project_root>]
+# Usage: fetal_ecg [--mode data|exp0|exp1-4|exp5|exp6|all] [--root <project_root>]
 
-# Run data validation and all experiments (Exp 0–5, default)
+# Run data validation and all experiments (Exp 0–6, default)
 ./build/fetal_ecg --mode all
 
 # Validate processed CSV files only
@@ -107,8 +109,11 @@ cmake --build build
 # Run Experiments 1–4 & 4B on FECGSYNDB (writes outputs to results/csv/)
 ./build/fetal_ecg --mode exp1-4
 
-# Run Experiment 5 (fetal QRS R-peak detection benchmark against .qrs annotations)
+# Run Experiment 5 (fetal QRS R-peak detection on FECGSYNDB)
 ./build/fetal_ecg --mode exp5
+
+# Run Experiment 6 (2020 real clinical dataset validation, 21 records)
+./build/fetal_ecg --mode exp6
 ```
 
 ---
@@ -190,3 +195,22 @@ The standalone C++17 `QRSDetector` takes **`~0.7–1.0 ms`** per 60 s segment (2
 *\*Note: In FECGSYNDB, `snr12dB` denotes lower background noise (`SNR_mn = 12 dB`), while this particular realization has a much stronger maternal-to-fetal ratio (`SNR_in = -10.77 dB` on `Ch 20`, `-17.37 dB` on `Ch 21`). Single-reference ANC leaves dominant residual mECG, whereas 2-Ref RLS suppresses it and reaches `100.00%` F1 on both channels.*
 
 ![Fetal QRS Detection](results/figures/fig6_qrs_detection.png)
+
+### Real Clinical Dataset Validation (`Exp 6`, *Data in Brief* 2020, 21 × 15 s @ 256 Hz)
+
+Evaluated over the steady-state window `2–15 s` (`635` total expert-annotated fetal R-peaks across 21 records, strict tolerance `±46.9 ms` = `±12` samples, `M = 16`, symmetric look-ahead delay `M/2 = 31.25 ms`, standardized reference leads, best of 3 abdominal leads per record):
+
+| Method | TP | FP | FN | Micro-Se | Micro-PPV | **Micro-F1** | Macro-F1 (Mean ± SD) | Mean MAE | Mean ΔFHR |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Raw a(n)` | 156 | 287 | 479 | `24.57%` | `35.21%` | `28.94%` | `27.6 ± 20.0%` | `22.35 ms` | `48.22 bpm` |
+| `1-Ref LMS` | 456 | 138 | 179 | `71.81%` | `76.77%` | `74.21%` | `72.3 ± 30.2%` | `8.73 ms` | `12.46 bpm` |
+| `2-Ref LMS` | 514 | 110 | 121 | `80.94%` | `82.37%` | `81.65%` | `81.3 ± 17.8%` | `6.05 ms` | `3.24 bpm` |
+| `3-Ref LMS` | 506 | 128 | 129 | `79.69%` | `79.81%` | `79.75%` | `79.4 ± 19.0%` | `5.57 ms` | `2.39 bpm` |
+| `1-Ref RLS` | 512 | 114 | 123 | `80.63%` | `81.79%` | `81.21%` | `80.3 ± 26.1%` | `6.20 ms` | `7.62 bpm` |
+| `2-Ref RLS` | 571 | 63 | 64 | `89.92%` | `90.06%` | `89.99%` | `89.9 ± 13.2%` | `5.21 ms` | `0.91 bpm` |
+| **`3-Ref RLS`** | **590** | **53** | **45** | **`92.91%`** | **`91.76%`** | **`92.33%`** | **`92.4 ± 9.2%`** | **`4.49 ms`** | **`0.40 bpm`** |
+| `Author fECG`\* | 539 | 92 | 96 | `84.88%` | `85.42%` | `85.15%` | `84.5 ± 21.5%` | `5.92 ms` | `2.78 bpm` |
+
+*\*Note: `Author fECG` refers to the pre-extracted fECG columns supplied in the dataset, passed through our same downstream `QRSDetector` for reference comparison only (not treated as ground truth).*
+
+![Real Clinical Dataset Validation](results/figures/fig7_real2020_validation.png)

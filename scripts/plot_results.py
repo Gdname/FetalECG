@@ -472,6 +472,155 @@ def plot_fig6_qrs_detection(csv_dir: str, fig_dir: str):
     print(f"Saved {out}")
 
 
+def plot_fig7_real2020_validation(csv_dir: str, fig_dir: str):
+    best_csv = os.path.join(csv_dir, "exp6_real2020_best.csv")
+    wf_csv = os.path.join(csv_dir, "exp6_real2020_sample_wf.csv")
+    pk_csv = os.path.join(csv_dir, "exp6_real2020_sample_peaks.csv")
+    if not (os.path.exists(best_csv) and os.path.exists(wf_csv) and os.path.exists(pk_csv)):
+        print("Skipping fig7_real2020_validation (missing Exp 6 CSV outputs).")
+        return
+
+    df_best = pd.read_csv(best_csv)
+    df_wf = pd.read_csv(wf_csv)
+    df_pk = pd.read_csv(pk_csv)
+    rec_id = int(df_pk["rec_id"].iloc[0])
+    abd_ch = int(df_pk["abd_ch"].iloc[0])
+
+    fig = plt.figure(figsize=(13.2, 8.6))
+    gs = fig.add_gridspec(3, 2, height_ratios=[0.78, 0.85, 1.18], hspace=0.40, wspace=0.18)
+    ax_raw = fig.add_subplot(gs[0, :])
+    ax_rls = fig.add_subplot(gs[1, :], sharex=ax_raw)
+    ax_bar = fig.add_subplot(gs[2, 0])
+    ax_rec = fig.add_subplot(gs[2, 1])
+
+    fig.suptitle(
+        "实验 6：2020 真实孕妇临床数据集验证（Data in Brief 2020, 21 例 × 15 s @ 256 Hz, M = 16, 稳态段 2–15 s）",
+        fontsize=12.5,
+        fontweight="bold",
+        y=0.982,
+    )
+
+    # Top waveforms: 5.0 - 10.0 s
+    t0, t1 = 5.0, 10.0
+    seg = df_wf[(df_wf["time_s"] >= t0) & (df_wf["time_s"] <= t1)]
+    t = seg["time_s"].values
+    ref_seg = df_pk[(df_pk["kind"] == "ref") & (df_pk["time_s"] >= t0) & (df_pk["time_s"] <= t1)]
+    det_seg = df_pk[(df_pk["kind"] == "det") & (df_pk["time_s"] >= t0) & (df_pk["time_s"] <= t1)]
+
+    ax_raw.plot(t, seg["a_raw"].values, color=COLORS["mixed"], linewidth=1.05, label=f"原始腹部导联 a{abd_ch}（含强母体干扰）")
+    for k, rt in enumerate(ref_seg["time_s"].values):
+        ax_raw.axvline(rt, color=COLORS["truth"], linestyle=":", linewidth=0.9, alpha=0.65,
+                       label="专家标注 fQRS" if k == 0 else None)
+    raw_row = df_best[(df_best["rec_id"] == rec_id) & (df_best["method_id"] == 0)].iloc[0]
+    ax_raw.set_title(
+        f"(a1) 真实腹部原始信号（R{rec_id:02d}, 导联 a{abd_ch}, 直接检测 F1 = {raw_row['f1_pct']:.1f}%）",
+        loc="left", fontweight="bold"
+    )
+    ax_raw.set_ylabel("幅值 (μV)")
+    ax_raw.legend(loc="upper right", ncol=2, frameon=True, framealpha=0.9, fontsize=8.8)
+    plt.setp(ax_raw.get_xticklabels(), visible=False)
+
+    ax_rls.plot(t, seg["e_rls_3ref"].values, color=COLORS["rls2"], linewidth=1.15, label="3-Ref RLS 提取信号 e(n)")
+    for k, rt in enumerate(ref_seg["time_s"].values):
+        ax_rls.axvline(rt, color=COLORS["truth"], linestyle=":", linewidth=0.9, alpha=0.70,
+                       label="专家标注 fQRS" if k == 0 else None)
+    tp_rows = det_seg[det_seg["is_tp"] == 1]
+    fp_rows = det_seg[det_seg["is_tp"] == 0]
+    if len(tp_rows) > 0:
+        idx_tp = tp_rows["sample_idx"].astype(int).values
+        ax_rls.scatter(
+            tp_rows["time_s"].values, df_wf["e_rls_3ref"].values[idx_tp],
+            color="#15803D", edgecolor="white", linewidth=0.8, s=50, zorder=4, label="正确检出 (TP)"
+        )
+    if len(fp_rows) > 0:
+        idx_fp = fp_rows["sample_idx"].astype(int).values
+        ax_rls.scatter(
+            fp_rows["time_s"].values, df_wf["e_rls_3ref"].values[idx_fp],
+            color="#DC2626", marker="x", linewidth=1.7, s=56, zorder=5, label="误检 (FP)"
+        )
+    rls_row = df_best[(df_best["rec_id"] == rec_id) & (df_best["method_id"] == 6)].iloc[0]
+    ax_rls.set_title(
+        f"(a2) 3-Ref RLS 提取结果与 R 峰检测（R{rec_id:02d}, 导联 a{abd_ch}, "
+        f"2–15 s F1 = {rls_row['f1_pct']:.1f}%, MAE = {rls_row['mae_ms']:.2f} ms）",
+        loc="left", fontweight="bold"
+    )
+    ax_rls.set_xlabel("时间 (s)")
+    ax_rls.set_ylabel("幅值 (μV)")
+    ax_rls.set_xlim(t0, t1)
+    rmin, rmax = seg["e_rls_3ref"].min(), seg["e_rls_3ref"].max()
+    rr = rmax - rmin if rmax > rmin else 1.0
+    ax_rls.set_ylim(rmin - 0.14 * rr, rmax + 0.34 * rr)
+    ax_rls.legend(loc="upper right", ncol=3, frameon=True, framealpha=0.92, fontsize=8.8)
+
+    # Bottom-left: Overall Micro-F1 (%) bar chart across 21 records (best of 3 abdominal leads)
+    method_meta = [
+        (0, "Raw\na(n)", "#94A3B8"),
+        (1, "1-Ref\nLMS", "#60A5FA"),
+        (2, "2-Ref\nLMS", "#2563EB"),
+        (3, "3-Ref\nLMS", "#1D4ED8"),
+        (4, "1-Ref\nRLS", "#FB923C"),
+        (5, "2-Ref\nRLS", "#EA580C"),
+        (6, "3-Ref\nRLS", "#DC2626"),
+        (7, "Author\nfECG*", "#7C3AED"),
+    ]
+    micro_f1 = []
+    macro_f1 = []
+    macro_sd = []
+    labels = []
+    colors = []
+    for mid, lbl, col in method_meta:
+        sub = df_best[df_best["method_id"] == mid]
+        tp = sub["tp"].sum()
+        fp = sub["fp"].sum()
+        fn = sub["fn"].sum()
+        se = 100.0 * tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        ppv = 100.0 * tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        mf1 = 2.0 * se * ppv / (se + ppv) if (se + ppv) > 0 else 0.0
+        micro_f1.append(mf1)
+        macro_f1.append(sub["f1_pct"].mean())
+        macro_sd.append(sub["f1_pct"].std(ddof=0))
+        labels.append(lbl)
+        colors.append(col)
+
+    xb = np.arange(len(method_meta))
+    bars = ax_bar.bar(xb, micro_f1, width=0.62, color=colors, edgecolor="white", linewidth=0.8)
+    for b, v in zip(bars, micro_f1):
+        ax_bar.text(b.get_x() + b.get_width() / 2.0, v + 1.8, f"{v:.1f}%",
+                    ha="center", va="bottom", fontsize=7.9, fontweight="bold")
+    ax_bar.set_xticks(xb)
+    ax_bar.set_xticklabels(labels, fontsize=8.4)
+    ax_bar.set_ylabel("总体 Micro-F1 分数 (%)")
+    ax_bar.set_ylim(0, 116)
+    ax_bar.set_title("(b) 21 例总计 Micro-F1 对比（最佳腹部导联，635 拍）", loc="left", fontweight="bold")
+    ax_bar.text(0.02, 0.96, "*Author fECG：数据集作者原预提取信号（经同一 QRSDetector 评测，仅供对照）",
+                transform=ax_bar.transAxes, va="top", fontsize=7.6, color="#475569")
+
+    # Bottom-right: Per-record F1 (%) across R01-R21
+    recs = np.arange(1, 22)
+    f1_raw = [df_best[(df_best["rec_id"] == r) & (df_best["method_id"] == 0)]["f1_pct"].values[0] for r in recs]
+    f1_lms2 = [df_best[(df_best["rec_id"] == r) & (df_best["method_id"] == 2)]["f1_pct"].values[0] for r in recs]
+    f1_rls1 = [df_best[(df_best["rec_id"] == r) & (df_best["method_id"] == 4)]["f1_pct"].values[0] for r in recs]
+    f1_rls3 = [df_best[(df_best["rec_id"] == r) & (df_best["method_id"] == 6)]["f1_pct"].values[0] for r in recs]
+
+    ax_rec.plot(recs, f1_rls3, "o-", color=COLORS["rls2"], linewidth=1.9, markersize=5.2, label="3-Ref RLS (均 92.4%)")
+    ax_rec.plot(recs, f1_rls1, "s--", color=COLORS["rls1"], linewidth=1.25, markersize=4.0, alpha=0.85, label="1-Ref RLS (均 80.3%)")
+    ax_rec.plot(recs, f1_lms2, "^:", color=COLORS["lms1"], linewidth=1.25, markersize=4.0, alpha=0.85, label="2-Ref LMS (均 81.3%)")
+    ax_rec.plot(recs, f1_raw, "x-", color="#94A3B8", linewidth=1.0, markersize=4.0, alpha=0.75, label="原始 a(n) (均 27.6%)")
+    ax_rec.set_xticks(recs)
+    ax_rec.set_xticklabels([f"{r}" for r in recs], fontsize=8.0)
+    ax_rec.set_xlabel("真实临床记录编号 (R01–R21)")
+    ax_rec.set_ylabel("单条记录 F1 (%)")
+    ax_rec.set_ylim(-2, 108)
+    ax_rec.set_title("(c) 逐例 F1 分布对比（展示个体与导联差异）", loc="left", fontweight="bold")
+    ax_rec.legend(loc="lower right", ncol=2, frameon=True, framealpha=0.92, fontsize=8.0)
+
+    fig.subplots_adjust(left=0.06, right=0.985, top=0.925, bottom=0.075)
+    out = os.path.join(fig_dir, "fig7_real2020_validation.png")
+    fig.savefig(out)
+    plt.close(fig)
+    print(f"Saved {out}")
+
+
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(script_dir)
@@ -486,6 +635,7 @@ def main():
     plot_fig4_dual_ref_and_complexity(csv_dir, fig_dir)
     plot_fig5_noise_robustness(csv_dir, fig_dir)
     plot_fig6_qrs_detection(csv_dir, fig_dir)
+    plot_fig7_real2020_validation(csv_dir, fig_dir)
     print("All figures generated successfully.")
 
 

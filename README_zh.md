@@ -12,17 +12,17 @@
 
 目前仓库完整实现并评测了 **单参考（1-Ref）** 与 **双参考（2-Ref）** 自适应母体心电抵消方案：
 
-- **核心算法**：纯 C++17 实现（`double` 双精度、零第三方 C++ 依赖）的 **LMS**（$O(L)$）与 **RLS**（$O(L^2)$）滤波器，采用统一的多参考输入参考矩阵拼接 $\mathbf{U}(n) \in \mathbb{R}^{(K \cdot M) \times 1}$（$K \in \{1, 2\}$）。
-- **参考通道配置**：
-  - **单参考（1-Ref）**：使用母体胸部参考通道 `Ch 34`。
-  - **双参考（2-Ref）**：组合使用两路互补的母体胸部参考通道 `Ch 34` + `Ch 33`（两路信号相关系数仅 $r = 0.44$，互补投影母体三维心电向量）。
-- **实验数据**：选取 PhysioNet `FECGSYNDB v1.0.0` 单胎基础场景的三档噪声记录（`sub01_snr{00,06,12}dB_l1_c0`，采样率 250 Hz，每段 60 s = 15,000 个采样点，腹部主通道 `Ch 20` 与 `Ch 21`）。
-- **已实现实验（`Exp 0` – `Exp 5`）**：
+- **核心算法**：纯 C++17 实现（`double` 双精度、零第三方 C++ 依赖）的 **LMS**（$O(L)$）与 **RLS**（$O(L^2)$）滤波器，采用统一的多参考输入参考矩阵拼接 $\mathbf{U}(n) \in \mathbb{R}^{(K \cdot M) \times 1}$（$K \in \{1, 2, 3\}$）。
+- **实验数据集**：
+  - **仿真数据（PhysioNet `FECGSYNDB v1.0.0`）**：`sub01_snr{00,06,12}dB_l1_c0`，采样率 250 Hz，每段 60 s = 15,000 点，腹部主通道 `Ch 20` 与 `Ch 21`，胸部参考 `Ch 34`（单参考）与 `Ch 33`（双参考）。
+  - **真实临床数据（*Data in Brief* 2020，DOI: `10.1016/j.dib.2020.106399`，Mendeley `64zy9f2dkf/1`）**：17 名孕妇共 21 组 15 s 真实记录（3 路母体胸部导联 + 3 路腹部导联 + 专家胎儿 R 峰标注），经零相位 `1–100 Hz` 带通与 `50 Hz` 陷波滤波后精确 8 倍降采样至 `256 Hz`（每段 3,840 点）。
+- **已实现实验（`Exp 0` – `Exp 6`）**：
   - `Exp 0`：人工可控混合信号验证，确认单/双参考 LMS 与 RLS 滤波器正确收敛。
   - `Exp 1 / 2`：LMS 步长 $\mu$、RLS 遗忘因子 $\lambda$ 与协方差初值 $\delta$ 参数敏感性扫描。
   - `Exp 3`：在相同阶数 $M \in \{8, 16, 32, 64\}$ 下公平对比 LMS 与 RLS（输出信噪比 SNR、RMSE、相关系数 $r$、60 s 耗时与内存占用）。
   - `Exp 4 / 4B`：单参考 vs 双参考对比（`Ch 20` 与 `Ch 21`），以及跨噪声等级（`0 dB`、`6 dB`、`12 dB`）鲁棒性对比。
   - `Exp 5`：胎儿 QRS 波 R 峰检测基准评测（`detector/QRSDetector`），对照 PhysioNet `.qrs` 参考标注统计灵敏度 `Se`、阳性预测值 `PPV`、`F1`、定位误差 `MAE` 及中位 RR 胎心率误差 `|ΔFHR|`（严格匹配容差 `±48 ms`）。
+  - `Exp 6`：2020 真实孕妇临床数据集 21 例全量验证（参考导联标准化 + 对称前瞻延迟 `M/2 = 31.25 ms`，对比 1/2/3 参考 LMS 与 RLS；因真实数据无绝对纯净胎儿波形真值，仅按专家 R 峰标注评测 `Se`、`PPV`、`F1`、`MAE` 与 `|ΔFHR|`）。
 - **胎儿 QRS 检测模块（`detector/QRSDetector`）**：采样率无关、零第三方依赖的纯 C++17 改进 Pan-Tompkins 检测器，包含零相位二阶 Butterworth 带通滤波（`10–45 Hz`）、自适应步长五点微分、平方、中心化移动窗积分（`60 ms`）、基于分块中位数的鲁棒双阈值自适应跟踪与回溯搜索（`220 ms` 不应期），以及极性无关的局部 `|bandpass|` 极值精定位。
 
 ---
@@ -35,11 +35,11 @@ FetalECG/
 ├── README_zh.md                           # 中文项目说明（当前文件）
 ├── CMakeLists.txt                         # CMake 构建配置（C++17，零第三方依赖）
 ├── build.ps1                              # Windows 一键编译脚本（VS2022 + Ninja + MSVC）
-├── main.cpp                               # 命令行入口（--mode data|exp0|exp1-4|exp5|all）
+├── main.cpp                               # 命令行入口（--mode data|exp0|exp1-4|exp5|exp6|all）
 ├── data/
 │   ├── DataReader.{h,cpp}                 # CSV 信号读取与数据完整性校验模块
-│   ├── raw/                               # 下载的 PhysioNet WFDB 原始数据（本地存放）
-│   └── processed/                         # 导出的 60 s 对齐 CSV 与参考 .qrs 标注 CSV
+│   ├── raw/                               # 原始 PhysioNet 与 Mendeley 下载文件（已忽略）
+│   └── processed/                         # FECGSYNDB 60 s CSV 与 real2020/（21 例 256 Hz）
 ├── filters/
 │   └── Preprocessor.{h,cpp}               # 去直流与信号预处理模块
 ├── adaptive/
@@ -53,7 +53,9 @@ FetalECG/
 │   └── ExperimentRunner.{h,cpp}           # Exp 0–5 自动化基准实验流程
 ├── scripts/                               # Python 辅助脚本（数据获取、转换与可视化）
 │   ├── download_fecgsyndb.py              # PhysioNet FECGSYNDB 按需下载脚本
-│   ├── wfdb_to_csv.py                     # WFDB 通道统计检查与 CSV 导出脚本
+│   ├── wfdb_to_csv.py                     # WFDB 通道统计检查、CSV 与 .qrs 导出脚本
+│   ├── download_real2020.py               # 2020 真实数据集下载脚本（含 SHA-256 校验）
+│   ├── prepare_real2020.py                # 2048 Hz -> 256 Hz 预处理与标注对齐脚本
 │   ├── plot_results.py                    # 高清（300 DPI）实验结果论文配图生成脚本
 │   └── plot_raw_csv_demo.py               # 原始腹部混合与胸部参考信号分解绘图脚本
 └── results/
@@ -93,9 +95,9 @@ cmake --build build
 ### 2. 运行实验
 
 ```bash
-# 用法：fetal_ecg [--mode data|exp0|exp1-4|exp5|all] [--root <项目根目录>]
+# 用法：fetal_ecg [--mode data|exp0|exp1-4|exp5|exp6|all] [--root <项目根目录>]
 
-# 一键运行数据校验与全部实验（Exp 0–5，默认模式）
+# 一键运行数据校验与全部实验（Exp 0–6，默认模式）
 ./build/fetal_ecg --mode all
 
 # 仅校验预处理 CSV 数据完整性
@@ -107,8 +109,11 @@ cmake --build build
 # 运行实验 1–4 与 4B（FECGSYNDB 完整基准实验，结果写入 results/csv/）
 ./build/fetal_ecg --mode exp1-4
 
-# 运行实验 5（对照 .qrs 标注的胎儿 QRS 波 R 峰检测评测）
+# 运行实验 5（FECGSYNDB 胎儿 QRS 波 R 峰检测评测）
 ./build/fetal_ecg --mode exp5
+
+# 运行实验 6（2020 真实临床数据集 21 例验证）
+./build/fetal_ecg --mode exp6
 ```
 
 ---
@@ -190,3 +195,22 @@ python scripts/plot_raw_csv_demo.py
 *\*注：在 FECGSYNDB 中，`snr12dB` 仅表示背景噪声更低（`SNR_mn = 12 dB`），该次仿真实现的母胎幅值比显著偏高（`Ch 20` 的 `SNR_in = -10.77 dB`，`Ch 21` 为 `-17.37 dB`）。单参考 ANC 无法充分抑制正交残留母体心电，而双参考 RLS 有效抵消母体干扰并在两通道均实现 `100.00%` F1。*
 
 ![胎儿 QRS 检测对比](results/figures/fig6_qrs_detection.png)
+
+### 2020 真实孕妇临床数据集验证（`Exp 6`，21 例 × 15 s @ 256 Hz）
+
+在稳态段 `2–15 s`（21 例共 `635` 个专家标注胎儿 R 峰，严格容差 `±46.9 ms` = `±12` 点，`M = 16`，对称前瞻延迟 `M/2 = 31.25 ms`，参考导联标准化，每例取 3 路腹部导联最佳结果）上的汇总表现：
+
+| 方法配置 | TP | FP | FN | Micro-Se | Micro-PPV | **Micro-F1** | Macro-F1（均值±标准差） | 平均 MAE | 平均 ΔFHR |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 原始 `a(n)` | 156 | 287 | 479 | `24.57%` | `35.21%` | `28.94%` | `27.6 ± 20.0%` | `22.35 ms` | `48.22 bpm` |
+| `1-Ref LMS` | 456 | 138 | 179 | `71.81%` | `76.77%` | `74.21%` | `72.3 ± 30.2%` | `8.73 ms` | `12.46 bpm` |
+| `2-Ref LMS` | 514 | 110 | 121 | `80.94%` | `82.37%` | `81.65%` | `81.3 ± 17.8%` | `6.05 ms` | `3.24 bpm` |
+| `3-Ref LMS` | 506 | 128 | 129 | `79.69%` | `79.81%` | `79.75%` | `79.4 ± 19.0%` | `5.57 ms` | `2.39 bpm` |
+| `1-Ref RLS` | 512 | 114 | 123 | `80.63%` | `81.79%` | `81.21%` | `80.3 ± 26.1%` | `6.20 ms` | `7.62 bpm` |
+| `2-Ref RLS` | 571 | 63 | 64 | `89.92%` | `90.06%` | `89.99%` | `89.9 ± 13.2%` | `5.21 ms` | `0.91 bpm` |
+| **`3-Ref RLS`** | **590** | **53** | **45** | **`92.91%`** | **`91.76%`** | **`92.33%`** | **`92.4 ± 9.2%`** | **`4.49 ms`** | **`0.40 bpm`** |
+| `Author fECG`\* | 539 | 92 | 96 | `84.88%` | `85.42%` | `85.15%` | `84.5 ± 21.5%` | `5.92 ms` | `2.78 bpm` |
+
+*\*注：`Author fECG` 为数据集自带的作者预提取胎儿心电列，经本项目同一 `QRSDetector` 评测，仅作横向对照参考，不作为绝对真值波形。*
+
+![真实临床数据集验证](results/figures/fig7_real2020_validation.png)

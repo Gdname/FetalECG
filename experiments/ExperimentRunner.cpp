@@ -1092,4 +1092,394 @@ bool ExperimentRunner::run_experiment5_qrs() const {
     return true;
 }
 
+bool ExperimentRunner::run_experiment6_real2020() const {
+    const std::filesystem::path root(project_root_);
+    const std::filesystem::path data_dir = root / "data/processed/real2020";
+    const std::filesystem::path csv_dir = root / "results/csv";
+    const std::filesystem::path log_path = root / "results/logs/exp6_real2020_summary.txt";
+    std::filesystem::create_directories(csv_dir);
+
+    std::ostringstream log;
+    auto log_print = [&](const std::string& s) {
+        std::cout << s;
+        log << s;
+    };
+
+    log_print("\n================================================================================\n");
+    log_print(" [Experiment 6] Real Clinical NI-fECG Validation (Data in Brief 2020, 21 Recs)\n");
+    log_print("================================================================================\n");
+
+    if (!std::filesystem::exists(data_dir)) {
+        log_print("[ERROR] Missing directory: " + data_dir.string() + "\n"
+                  "        Run scripts/download_real2020.py and scripts/prepare_real2020.py first.\n");
+        return false;
+    }
+
+    constexpr double kFs = 256.0;
+    constexpr std::size_t kOrder = 16;          // 62.5 ms @ 256 Hz (matches M=16 @ 250 Hz = 64 ms)
+    constexpr std::size_t kDelay = kOrder / 2;  // 8 samples (31.25 ms) symmetric look-ahead delay
+    constexpr std::size_t kEvalStart = 512;     // Exclude initial 2.0 s transient (13.0 s eval window)
+    const std::size_t kTolSamples = static_cast<std::size_t>(std::floor(0.050 * kFs + 1e-9)); // 12 samples (46.9 ms <= 50 ms)
+    constexpr double kLmsAlpha = 0.02;          // With standardized unit-power reference leads
+    constexpr double kRlsLam = 0.999;           // ~3.9 s effective memory for real breathing drift
+    constexpr double kRlsDelta = 0.01;
+
+    QRSDetectorConfig qcfg;
+    qcfg.sample_rate_hz = kFs;
+    QRSDetector detector(qcfg);
+
+    const std::vector<std::string> method_names = {
+        "Raw a(n)",
+        "1-Ref LMS",
+        "2-Ref LMS",
+        "3-Ref LMS",
+        "1-Ref RLS",
+        "2-Ref RLS",
+        "3-Ref RLS",
+        "Author fECG"
+    };
+
+    {
+        std::ostringstream info;
+        info << "Dataset            : Data in Brief 2020 (DOI: 10.1016/j.dib.2020.106399), 21 x 15 s\n"
+             << "Sampling rate      : " << std::fixed << std::setprecision(1) << kFs
+             << " Hz (8x decimated from 2048 Hz; 1-100 Hz BP + 50 Hz notch)\n"
+             << "ANC settings       : M = " << kOrder << " (62.5 ms), look-ahead delay = "
+             << kDelay << " samples (31.25 ms), standardized refs\n"
+             << "                     LMS alpha = " << std::setprecision(3) << kLmsAlpha
+             << ", RLS lambda = " << std::setprecision(4) << kRlsLam
+             << ", delta = " << std::setprecision(2) << kRlsDelta << "\n"
+             << "Evaluation window  : 2.0 s .. 15.0 s (13.0 s steady state)\n"
+             << "Matching tolerance : +/-" << kTolSamples << " samples (+/-"
+             << std::setprecision(1) << (kTolSamples * 1000.0 / kFs)
+             << " ms, strict <= 50 ms)\n"
+             << "Note               : No waveform SNR/RMSE computed (no ground-truth fECG exists).\n"
+             << "                     Author fECG is the dataset authors' extraction (reference only).\n\n";
+        log_print(info.str());
+    }
+
+    auto load_qrs_csv = [](const std::string& path) -> std::vector<std::size_t> {
+        auto ds = DataReader::load_csv(path, 256.0);
+        const auto& col = ds.get_column("sample_idx");
+        std::vector<std::size_t> idx;
+        idx.reserve(col.size());
+        for (double v : col) {
+            if (v >= 0.0) {
+                idx.push_back(static_cast<std::size_t>(std::llround(v)));
+            }
+        }
+        std::sort(idx.begin(), idx.end());
+        return idx;
+    };
+
+    auto filter_range = [](const std::vector<std::size_t>& peaks,
+                           std::size_t lo, std::size_t hi) -> std::vector<std::size_t> {
+        std::vector<std::size_t> out;
+        for (std::size_t p : peaks) {
+            if (p >= lo && p < hi) {
+                out.push_back(p);
+            }
+        }
+        return out;
+    };
+
+    auto align_back = [](const std::vector<double>& delayed_e, std::size_t delay) -> std::vector<double> {
+        const std::size_t n = delayed_e.size();
+        std::vector<double> out(n, 0.0);
+        if (delay >= n) return out;
+        for (std::size_t i = 0; i + delay < n; ++i) {
+            out[i] = delayed_e[i + delay];
+        }
+        return out;
+    };
+
+    struct EvalRow {
+        int rec_id = 0;
+        int abd_ch = 0; // 1..3
+        std::size_t mid = 0;
+        std::size_t tp = 0, fp = 0, fn = 0;
+        double se = 0.0, ppv = 0.0, f1 = 0.0, mae_ms = 0.0;
+        double fhr_ref = 0.0, fhr_det = 0.0, fhr_err = 0.0;
+    };
+
+    std::vector<EvalRow> all_rows;
+    std::vector<EvalRow> best_rows;
+    all_rows.reserve(21 * 3 * method_names.size());
+    best_rows.reserve(21 * method_names.size());
+
+    // Micro/macro accumulators for best-of-3 abdominal lead per record
+    const std::size_t n_methods = method_names.size();
+    std::vector<std::size_t> sum_tp(n_methods, 0), sum_fp(n_methods, 0), sum_fn(n_methods, 0);
+    std::vector<std::vector<double>> f1_per_rec(n_methods);
+    std::vector<std::vector<double>> mae_per_rec(n_methods);
+    std::vector<std::vector<double>> fhr_err_per_rec(n_methods);
+    std::vector<std::vector<double>> f1_all_ch(n_methods);
+
+    // Track best showcase record for waveform plotting (highest F1 gain of 3-Ref RLS over Raw)
+    bool has_sample = false;
+    double best_showcase_score = -1.0;
+    int sample_rec_id = 1;
+    int sample_abd_ch = 1;
+    std::vector<double> smp_time, smp_raw, smp_lms3, smp_rls1, smp_rls3, smp_author;
+    std::vector<std::size_t> smp_ref_peaks, smp_det_rls3;
+    std::vector<bool> smp_rls3_is_tp;
+
+    for (int rec_id = 1; rec_id <= 21; ++rec_id) {
+        std::ostringstream tag;
+        tag << "real2020_rec" << std::setw(2) << std::setfill('0') << rec_id;
+        const std::string sig_path = (data_dir / (tag.str() + "_256hz.csv")).string();
+        const std::string ann_path = (data_dir / (tag.str() + "_fqrs_256hz.csv")).string();
+        if (!std::filesystem::exists(sig_path) || !std::filesystem::exists(ann_path)) {
+            log_print("[ERROR] Missing processed file for " + tag.str() + "\n");
+            return false;
+        }
+
+        const auto ds = DataReader::load_csv(sig_path, kFs);
+        const auto& time_s = ds.get_column("time_s");
+        const std::size_t n = time_s.size();
+        const std::size_t eval_end = n - kDelay;
+
+        const std::vector<double> m1 = Preprocessor::standardize(ds.get_column("m1"));
+        const std::vector<double> m2 = Preprocessor::standardize(ds.get_column("m2"));
+        const std::vector<double> m3 = Preprocessor::standardize(ds.get_column("m3"));
+
+        const std::vector<std::vector<double>> refs1 = {m1};
+        const std::vector<std::vector<double>> refs2 = {m1, m2};
+        const std::vector<std::vector<double>> refs3 = {m1, m2, m3};
+
+        const double mu1 = kLmsAlpha * (2.0 / (1.0 * static_cast<double>(kOrder)));
+        const double mu2 = kLmsAlpha * (2.0 / (2.0 * static_cast<double>(kOrder)));
+        const double mu3 = kLmsAlpha * (2.0 / (3.0 * static_cast<double>(kOrder)));
+
+        const auto ref_all = load_qrs_csv(ann_path);
+        const auto ref_eval = filter_range(ref_all, kEvalStart, eval_end);
+        const double fhr_ref = detector.estimate_median_heart_rate_bpm(ref_eval);
+
+        std::vector<EvalRow> rec_best(n_methods);
+        std::vector<bool> rec_best_set(n_methods, false);
+
+        for (int ch = 1; ch <= 3; ++ch) {
+            const std::vector<double> a_raw = Preprocessor::remove_dc(ds.get_column("a" + std::to_string(ch)));
+            const std::vector<double> a_del = Preprocessor::apply_delay(a_raw, kDelay);
+            const std::vector<double> author_f = Preprocessor::remove_dc(ds.get_column("author_f" + std::to_string(ch)));
+
+            const auto e_lms1 = align_back(LMSFilter({kOrder, 1, mu1}).process(a_del, refs1).error_e, kDelay);
+            const auto e_lms2 = align_back(LMSFilter({kOrder, 2, mu2}).process(a_del, refs2).error_e, kDelay);
+            const auto e_lms3 = align_back(LMSFilter({kOrder, 3, mu3}).process(a_del, refs3).error_e, kDelay);
+            const auto e_rls1 = align_back(RLSFilter({kOrder, 1, kRlsLam, kRlsDelta}).process(a_del, refs1).error_e, kDelay);
+            const auto e_rls2 = align_back(RLSFilter({kOrder, 2, kRlsLam, kRlsDelta}).process(a_del, refs2).error_e, kDelay);
+            const auto e_rls3 = align_back(RLSFilter({kOrder, 3, kRlsLam, kRlsDelta}).process(a_del, refs3).error_e, kDelay);
+
+            const std::vector<const std::vector<double>*> sigs = {
+                &a_raw, &e_lms1, &e_lms2, &e_lms3, &e_rls1, &e_rls2, &e_rls3, &author_f
+            };
+
+            double raw_f1 = 0.0;
+            double rls3_f1 = 0.0;
+            std::vector<std::size_t> det_rls3_eval;
+            std::vector<bool> rls3_tp_flags;
+
+            for (std::size_t mi = 0; mi < n_methods; ++mi) {
+                const auto det_all = detector.detect_r_peaks(*sigs[mi]);
+                const auto det_eval = filter_range(det_all, kEvalStart, eval_end);
+                std::vector<bool> det_is_tp;
+                const auto rm = Metrics::evaluate_r_peaks(det_eval, ref_eval, kTolSamples, kFs, &det_is_tp);
+                const double fhr_det = detector.estimate_median_heart_rate_bpm(det_eval);
+
+                EvalRow row;
+                row.rec_id = rec_id;
+                row.abd_ch = ch;
+                row.mid = mi;
+                row.tp = rm.tp;
+                row.fp = rm.fp;
+                row.fn = rm.fn;
+                row.se = rm.sensitivity * 100.0;
+                row.ppv = rm.ppv * 100.0;
+                row.f1 = rm.f1 * 100.0;
+                row.mae_ms = rm.mae_ms;
+                row.fhr_ref = fhr_ref;
+                row.fhr_det = fhr_det;
+                row.fhr_err = std::abs(fhr_det - fhr_ref);
+                all_rows.push_back(row);
+                f1_all_ch[mi].push_back(row.f1);
+
+                if (mi == 0) raw_f1 = row.f1;
+                if (mi == 6) {
+                    rls3_f1 = row.f1;
+                    det_rls3_eval = det_eval;
+                    rls3_tp_flags = det_is_tp;
+                }
+
+                if (!rec_best_set[mi] ||
+                    row.f1 > rec_best[mi].f1 + 1e-9 ||
+                    (std::abs(row.f1 - rec_best[mi].f1) <= 1e-9 && row.mae_ms < rec_best[mi].mae_ms)) {
+                    rec_best[mi] = row;
+                    rec_best_set[mi] = true;
+                }
+            }
+
+            const double score = rls3_f1 + 0.5 * (rls3_f1 - raw_f1);
+            if (!has_sample || score > best_showcase_score) {
+                has_sample = true;
+                best_showcase_score = score;
+                sample_rec_id = rec_id;
+                sample_abd_ch = ch;
+                smp_time = time_s;
+                smp_raw = a_raw;
+                smp_lms3 = e_lms3;
+                smp_rls1 = e_rls1;
+                smp_rls3 = e_rls3;
+                smp_author = author_f;
+                smp_ref_peaks = ref_eval;
+                smp_det_rls3 = det_rls3_eval;
+                smp_rls3_is_tp = rls3_tp_flags;
+            }
+        }
+
+        for (std::size_t mi = 0; mi < n_methods; ++mi) {
+            const auto& br = rec_best[mi];
+            best_rows.push_back(br);
+            sum_tp[mi] += br.tp;
+            sum_fp[mi] += br.fp;
+            sum_fn[mi] += br.fn;
+            f1_per_rec[mi].push_back(br.f1);
+            mae_per_rec[mi].push_back(br.mae_ms);
+            fhr_err_per_rec[mi].push_back(br.fhr_err);
+        }
+    }
+
+    auto calc_mean_std = [](const std::vector<double>& v) -> std::pair<double, double> {
+        if (v.empty()) return {0.0, 0.0};
+        double mean = 0.0;
+        for (double x : v) mean += x;
+        mean /= static_cast<double>(v.size());
+        double var = 0.0;
+        for (double x : v) var += (x - mean) * (x - mean);
+        var /= static_cast<double>(v.size());
+        return {mean, std::sqrt(var)};
+    };
+
+    {
+        std::ostringstream hdr;
+        hdr << "--- Overall Summary (Best of 3 Abdominal Leads per Record, N = 21 Records) ---\n"
+            << std::left << std::setw(13) << "Method"
+            << std::right << std::setw(6) << "TP"
+            << std::setw(6) << "FP"
+            << std::setw(6) << "FN"
+            << std::setw(9) << "MicroSe%"
+            << std::setw(10) << "MicroPPV%"
+            << std::setw(9) << "MicroF1%"
+            << std::setw(16) << "MacroF1(%)"
+            << std::setw(10) << "MeanMAE"
+            << std::setw(10) << "Mean|dHR|"
+            << std::setw(10) << "AllChF1%" << "\n"
+            << std::string(115, '-') << "\n";
+        log_print(hdr.str());
+    }
+
+    for (std::size_t mi = 0; mi < n_methods; ++mi) {
+        const double tp = static_cast<double>(sum_tp[mi]);
+        const double fp = static_cast<double>(sum_fp[mi]);
+        const double fn = static_cast<double>(sum_fn[mi]);
+        const double mse = (tp + fn > 0.0) ? (100.0 * tp / (tp + fn)) : 0.0;
+        const double mppv = (tp + fp > 0.0) ? (100.0 * tp / (tp + fp)) : 0.0;
+        const double mf1 = (mse + mppv > 0.0) ? (2.0 * mse * mppv / (mse + mppv)) : 0.0;
+        const auto [f1_m, f1_s] = calc_mean_std(f1_per_rec[mi]);
+        const auto [mae_m, mae_s] = calc_mean_std(mae_per_rec[mi]);
+        const auto [hr_m, hr_s] = calc_mean_std(fhr_err_per_rec[mi]);
+        const auto [all_m, all_s] = calc_mean_std(f1_all_ch[mi]);
+        (void)mae_s; (void)hr_s; (void)all_s;
+
+        std::ostringstream macro_str;
+        macro_str << std::fixed << std::setprecision(1) << f1_m << " +/- " << f1_s;
+
+        std::ostringstream ss;
+        ss << std::left << std::setw(13) << method_names[mi]
+           << std::right << std::setw(6) << sum_tp[mi]
+           << std::setw(6) << sum_fp[mi]
+           << std::setw(6) << sum_fn[mi]
+           << std::fixed
+           << std::setw(9) << std::setprecision(2) << mse
+           << std::setw(10) << std::setprecision(2) << mppv
+           << std::setw(9) << std::setprecision(2) << mf1
+           << std::setw(16) << macro_str.str()
+           << std::setw(10) << std::setprecision(2) << mae_m
+           << std::setw(10) << std::setprecision(2) << hr_m
+           << std::setw(10) << std::setprecision(2) << all_m << "\n";
+        log_print(ss.str());
+    }
+
+    log_print("\n--- Per-Record Best-Lead F1 (%) ---\n");
+    {
+        std::ostringstream hdr;
+        hdr << std::left << std::setw(6) << "Rec"
+            << std::right << std::setw(9) << "Raw"
+            << std::setw(9) << "LMS-1R"
+            << std::setw(9) << "LMS-2R"
+            << std::setw(9) << "LMS-3R"
+            << std::setw(9) << "RLS-1R"
+            << std::setw(9) << "RLS-2R"
+            << std::setw(9) << "RLS-3R"
+            << std::setw(10) << "Author*"
+            << std::setw(8) << "BestCh" << "\n"
+            << std::string(87, '-') << "\n";
+        log_print(hdr.str());
+    }
+    for (int rec_id = 1; rec_id <= 21; ++rec_id) {
+        const std::size_t base = static_cast<std::size_t>(rec_id - 1) * n_methods;
+        std::ostringstream ss;
+        ss << "R" << std::setw(2) << std::setfill('0') << rec_id << std::setfill(' ') << "   "
+           << std::right << std::fixed << std::setprecision(1);
+        for (std::size_t mi = 0; mi < n_methods; ++mi) {
+            ss << std::setw(mi == 7 ? 10 : 9) << best_rows[base + mi].f1;
+        }
+        ss << std::setw(6) << "a" << best_rows[base + 6].abd_ch << "\n";
+        log_print(ss.str());
+    }
+    log_print("\nShowcase record selected for plotting: R" + std::to_string(sample_rec_id)
+              + " (abdominal lead a" + std::to_string(sample_abd_ch) + ")\n");
+
+    auto save_rows_csv = [](const std::string& path, const std::vector<EvalRow>& rows) {
+        std::ostringstream ofs;
+        ofs << "rec_id,abd_ch,method_id,tp,fp,fn,sensitivity_pct,ppv_pct,f1_pct,mae_ms,fhr_ref_bpm,fhr_det_bpm,fhr_err_bpm\n";
+        ofs << std::fixed;
+        for (const auto& r : rows) {
+            ofs << r.rec_id << "," << r.abd_ch << "," << r.mid << ","
+                << r.tp << "," << r.fp << "," << r.fn << ","
+                << std::setprecision(4) << r.se << "," << r.ppv << "," << r.f1 << ","
+                << std::setprecision(3) << r.mae_ms << ","
+                << std::setprecision(2) << r.fhr_ref << "," << r.fhr_det << "," << r.fhr_err << "\n";
+        }
+        write_text_file(path, ofs.str());
+    };
+
+    save_rows_csv((csv_dir / "exp6_real2020_all.csv").string(), all_rows);
+    save_rows_csv((csv_dir / "exp6_real2020_best.csv").string(), best_rows);
+
+    if (has_sample) {
+        DataReader::save_csv(
+            (csv_dir / "exp6_real2020_sample_wf.csv").string(),
+            {"time_s", "a_raw", "e_lms_3ref", "e_rls_1ref", "e_rls_3ref", "author_f"},
+            {smp_time, smp_raw, smp_lms3, smp_rls1, smp_rls3, smp_author}
+        );
+        std::ostringstream pcsv;
+        pcsv << "rec_id,abd_ch,kind,sample_idx,time_s,is_tp\n";
+        pcsv << std::fixed << std::setprecision(4);
+        for (std::size_t rp : smp_ref_peaks) {
+            pcsv << sample_rec_id << "," << sample_abd_ch << ",ref," << rp << ","
+                 << (static_cast<double>(rp) / kFs) << ",1\n";
+        }
+        for (std::size_t k = 0; k < smp_det_rls3.size(); ++k) {
+            pcsv << sample_rec_id << "," << sample_abd_ch << ",det," << smp_det_rls3[k] << ","
+                 << (static_cast<double>(smp_det_rls3[k]) / kFs) << ","
+                 << (smp_rls3_is_tp[k] ? 1 : 0) << "\n";
+        }
+        write_text_file((csv_dir / "exp6_real2020_sample_peaks.csv").string(), pcsv.str());
+    }
+
+    write_text_file(log_path.string(), log.str());
+    std::cout << "[DONE] Exp 6 saved to results/csv/exp6_real2020_*.csv and results/logs/exp6_real2020_summary.txt\n";
+    return true;
+}
+
 } // namespace fetal_ecg

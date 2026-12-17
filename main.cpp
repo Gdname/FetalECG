@@ -15,12 +15,13 @@ int main(int argc, char* argv[]) {
         } else if ((arg == "--root" || arg == "-r") && i + 1 < argc) {
             project_root = argv[++i];
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: fetal_ecg [--mode data|exp0|exp1-4|exp5|all] [--root <project_root>]\n"
+            std::cout << "Usage: fetal_ecg [--mode data|exp0|exp1-4|exp5|exp6|all] [--root <project_root>]\n"
                       << "  data    Validate processed FECGSYNDB CSV files\n"
                       << "  exp0    Run Experiment 0 (synthetic ground-truth validation)\n"
                       << "  exp1-4  Run Experiments 1-4 & 4B on FECGSYNDB\n"
-                      << "  exp5    Run Experiment 5 (fetal QRS R-peak detection benchmark)\n"
-                      << "  all     Run data validation and Experiments 0-5 (default)\n";
+                      << "  exp5    Run Experiment 5 (fetal QRS R-peak detection on FECGSYNDB)\n"
+                      << "  exp6    Run Experiment 6 (real clinical dataset validation, 2020)\n"
+                      << "  all     Run data validation and Experiments 0-6 (default)\n";
             return 0;
         }
     }
@@ -42,14 +43,17 @@ int main(int argc, char* argv[]) {
         ok = runner.run_fecgsyndb_benchmarks();
     } else if (mode == "exp5") {
         ok = runner.run_experiment5_qrs();
+    } else if (mode == "exp6") {
+        ok = runner.run_experiment6_real2020();
     } else if (mode == "all") {
         ok = runner.run_data_reader_test() &&
              runner.run_experiment0_synthetic() &&
              runner.run_fecgsyndb_benchmarks() &&
-             runner.run_experiment5_qrs();
+             runner.run_experiment5_qrs() &&
+             runner.run_experiment6_real2020();
     } else {
         std::cerr << "Unknown mode: " << mode << "\n"
-                  << "Valid modes: data, exp0, exp1-4, exp5, all\n";
+                  << "Valid modes: data, exp0, exp1-4, exp5, exp6, all\n";
         return 1;
     }
 

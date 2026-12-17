@@ -23,6 +23,11 @@ public:
     // across Raw d(n), 1/2-Ref LMS & RLS, and f_true oracle on snr00/06/12dB (Ch 20 & 21).
     bool run_experiment5_qrs() const;
 
+    // Exp 6: Real clinical dataset validation (Data in Brief 2020, 21 records x 15 s @ 256 Hz).
+    // Evaluates Raw, 1/2/3-Ref LMS & RLS, and authors' reference extraction via R-peak Se/PPV/F1/MAE/FHR
+    // against expert annotations (no waveform SNR/RMSE since no true fECG waveform exists).
+    bool run_experiment6_real2020() const;
+
 private:
     std::string project_root_;
 };
